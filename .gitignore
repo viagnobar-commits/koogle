@@ -4,3 +4,17 @@
 *.ptx
 *.cubin
 *.fatbin
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*.db
+*.log
+.openai/
+*.pem
+*.key
