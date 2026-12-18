@@ -1,14 +1,1 @@
-{
-  "name": "koogle-sieco",
-  "version": "17.0.0",
-  "private": true,
-  "type": "module",
-  "engines": {
-    "node": ">=22"
-  },
-  "scripts": {
-    "start": "node scripts/dev.mjs",
-    "test": "node scripts/test-logic.mjs && node scripts/test-standalone.mjs"
-  },
-  "license": "MPL-2.0"
-}
+{"name":"koogle-sieco-local","version":"22.0.0","private":true,"type":"module","license":"MPL-2.0","scripts":{"start":"node local-server.mjs","test":"node scripts/test-logic.mjs && node scripts/test-local.mjs"},"engines":{"node":">=22"}}

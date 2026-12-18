@@ -1,6 +1,0 @@
-{
-  "name": "koogle-sieco",
-  "main": "worker/standalone.js",
-  "compatibility_date": "2026-12-18",
-  "workers_dev": true
-}
