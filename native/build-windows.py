@@ -10,6 +10,7 @@ local=(root/'local-server.mjs').read_text('utf-8')
 local=re.sub(r"^import worker from .*?;\n",'',local,flags=re.M)
 local=re.sub(r"^import (\w+) from '([^']+)';",r"const \1=require('\2');",local,flags=re.M)
 local=re.sub(r"^import \{([^}]+)\} from '([^']+)';",r"const {\1}=require('\2');",local,flags=re.M)
+local=local.replace("path.dirname(fileURLToPath(import.meta.url))","process.cwd()")
 payload="'use strict';\nif(Number(process.versions.node.split('.')[0])<22){console.error('KOOGLE requires Node.js 22 or newer. https://nodejs.org/');process.exit(1)}\n"+worker+'\n'+local
 def run(*a): return subprocess.check_output(a,cwd=tmp)
 def wide(label,s): return label+': .short '+','.join(map(str,struct.unpack('<'+'H'*(len(s.encode('utf-16le'))//2+1),s.encode('utf-16le')+b'\0\0')))+'\n'
