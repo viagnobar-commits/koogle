@@ -1,0 +1,44 @@
+name: Prepare KOOGLE release draft
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: |
+          mkdir -p dist
+          python3 native/build-windows.py dist/KOOGLE_v22_Windows_x64.exe --payload
+          node scripts/test-local.mjs native/payload.cjs
+          git archive --format=zip --output=dist/KOOGLE-source.zip HEAD
+          (cd dist && sha256sum KOOGLE-source.zip KOOGLE_v22_Windows_x64.exe > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+  draft:
+    needs: test-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist/
+      - name: Create draft (manual publication required)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release create "v$VERSION" dist/KOOGLE-source.zip dist/KOOGLE_v22_Windows_x64.exe dist/SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "KOOGLE v$VERSION" --notes "Verify the unsigned launcher and source archive before manually publishing. IDE runs from source and needs Node.js 22+."

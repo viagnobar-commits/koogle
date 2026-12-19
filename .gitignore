@@ -5,3 +5,12 @@ koogle_downloads/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local credentials and build products (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+dist/
+native/payload.cjs

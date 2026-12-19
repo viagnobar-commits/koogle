@@ -1,0 +1,27 @@
+name: KOOGLE CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: |
+          mkdir -p dist
+          python3 native/build-windows.py dist/KOOGLE_v22_Windows_x64.exe --payload
+          node scripts/test-local.mjs native/payload.cjs
+          git archive --format=zip --output=dist/KOOGLE-source.zip HEAD
+          (cd dist && sha256sum KOOGLE-source.zip KOOGLE_v22_Windows_x64.exe > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KOOGLE-build
+          path: dist/
+          if-no-files-found: error

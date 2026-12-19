@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import worker from './worker/index.js';
@@ -14,7 +15,7 @@ async function handleMusicPythonBundle(req,res){
  const chunks=[];
  for await(const c of req) chunks.push(c);
  const body=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');
- const pyScript=path.join(path.dirname(new URL(import.meta.url).pathname),'쿠글_음악_생성기-최종통합본.py');
+ const pyScript=path.join(path.dirname(fileURLToPath(import.meta.url)),'쿠글_음악_생성기-최종통합본.py');
  try{await fs.access(pyScript)}catch{
   res.writeHead(404,{'Content-Type':'application/json;charset=utf-8'});
   res.end(JSON.stringify({error:'쿠글_음악_생성기-최종통합본.py 파일이 같은 폴더에 없습니다.'}));

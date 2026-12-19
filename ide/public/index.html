@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KOOGLE IDE · SIECO</title><link rel="stylesheet" href="/style.css"></head>
+<body><header><strong>KOOGLE <span>IDE</span></strong><small>SIECO · 통합 AI 개발</small><a href="http://127.0.0.1:17321/" target="_blank" rel="noopener">기존 쿠글 포털 ↗</a></header>
+<main><aside><h2>개발 환경</h2><section><h3>AI 연결</h3><p id="openai">OpenAI · 확인 중</p><p id="gemini">Gemini · 확인 중</p><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI 키 발급</a><br><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">Gemini 키 발급</a><p class="muted">키와 모델 ID는 로컬 .env에 설정 후 재시작하세요.</p></section>
+<section><h3>업데이트 센터</h3><p id="version"></p><button id="update">업데이트 확인</button><p id="updateStatus" role="status"></p><button id="download" hidden>검증된 소스 ZIP 받기</button><a href="https://github.com/viagnobar-commits/koogle/releases" target="_blank" rel="noopener">GitHub Releases</a></section>
+<section id="help" tabindex="-1"><h3>F1 도움말</h3><p class="muted">소스를 열고 수정하거나 AI에 검토를 요청하세요. AI 제안은 자동 실행하거나 저장소에 반영하지 않습니다. 터미널에서 npm test로 검증하세요.</p></section></aside>
+<article><div class="toolbar"><h1>소스 편집기</h1><label class="file">파일 열기<input id="file" type="file" accept=".js,.mjs,.cjs,.py,.html,.css,.json,.md,.txt,.yml,.yaml,.cmd"></label><button id="save">파일 내보내기</button></div>
+<input id="filename" aria-label="파일 이름" value="draft.js"><textarea id="code" spellcheck="false" aria-label="소스 코드" placeholder="// 코드 또는 파일을 입력하세요. AI 전송 최대 40,000자."></textarea>
+<div class="toolbar"><label>AI 모델 <select id="provider"><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="both">두 모델 비교</option></select></label><label>작업 <select id="task"><option value="generate">코드 생성</option><option value="review">코드 검토</option><option value="debug">오류 분석</option></select></label></div>
+<label for="prompt">개발 요청</label><textarea id="prompt" maxlength="5000" placeholder="무엇을 개발하거나 수정할까요?"></textarea>
+<label class="consent"><input type="checkbox" id="consent"> 선택한 AI 제공자에 입력 내용이 전송되며 API 요금이 발생할 수 있음을 확인했습니다.</label>
+<div class="toolbar"><button id="run">AI 요청 실행</button><button id="test">API 연결 테스트</button><span id="progress" role="status"></span></div>
+<h2>AI 응답 · 교차 검토</h2><div id="results" class="results" aria-live="polite"><p class="muted">응답은 이곳에 표시됩니다.</p></div></article></main>
+<script src="/app.js" defer></script></body></html>
