@@ -127,6 +127,15 @@ class ModuleTests(unittest.TestCase):
         r=self.evaluate("K-0001")
         k.SESSION.register(self.a.url,self.a.title,"다른 새 문서",self.a.kind,"full")
         self.assertIn("자동차",self.result(r).terms)
+    def test_demo_metadata_not_evidence(self):
+        k.create_demo_sources()
+        rows=k.unified_search("",mode="saved")["rows"]
+        ids=[r["koogle_id"] for r in rows]
+        d=k.evaluate_logic_nlp(" AND ".join(ids))
+        self.assertNotIn("아닙니다",d["keywords"])
+        self.assertTrue(all("실제 뉴스가 아닙니다" not in r["sentence"] for r in d["evidence"]))
+        self.assertIn("실제 뉴스가 아닙니다",k.SESSION.lookup(ids[0]).body)
+
     def test_demo_no_overwrite(self):
         k.create_demo_sources()
         files=list(k.LOCAL_REPO_DIR.glob("KOOGLE_DEMO_*"))
