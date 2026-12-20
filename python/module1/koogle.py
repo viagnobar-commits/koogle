@@ -1062,7 +1062,12 @@ class AnalysisValue:
 
 
 def make_value(doc,warning=""):
-    ev=[Evidence(doc,s,frozenset(tokenize(s))) for s in split_sentences(doc.body)]
+    body=doc.body
+    # 자체 생성 --demo 안내 제목은 실제 기사 문장이 아님. 원문 보기에는 보존하고
+    # 분석 입력에서만 정확히 일치하는 메타데이터 첫 줄을 제외합니다.
+    if doc.kind=="local_repo" and doc.url.startswith("local://sources/KOOGLE_DEMO_"):
+        body=re.sub(r"^\[가상 시험용 문서 [AB] — 실제 뉴스가 아닙니다\]\s*\n","",body,count=1)
+    ev=[Evidence(doc,s,frozenset(tokenize(s))) for s in split_sentences(body)]
     terms=set().union(*(e.terms for e in ev)) if ev else set()  # 분석 가능한 문장에 있는 어휘만 사용
     return AnalysisValue({t:{doc.id} for t in terms},{doc.id:doc},ev,[warning] if warning else [])
 
