@@ -1,0 +1,13 @@
+{
+  "name": "koogle-sieco-local",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MPL-2.0",
+  "scripts": {
+    "test": "node scripts/test-page-logic.mjs && node scripts/test-logic.mjs && node scripts/test-music.mjs && node scripts/test-ai.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

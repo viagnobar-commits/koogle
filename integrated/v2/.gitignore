@@ -1,0 +1,23 @@
+# Local runtime data must not leave the user's PC
+__pycache__/
+*.py[cod]
+node_modules/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.key
+*.kf
+*.dpapi
+*.pem
+*.p12
+*.pfx
+*.log
+.env
+.env.*
+security/
+sources/
+portal-files-encrypted/
+portal-ai/
+auth/
+personnel/

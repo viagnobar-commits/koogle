@@ -1,0 +1,77 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KOOGLE SIECO v24 모바일 논리 비교</title><style>*{box-sizing:border-box}body{font:16px/1.58 system-ui,sans-serif;background:#f2f5ee;color:#24321e;margin:0}main{max-width:850px;margin:auto;padding:16px}header{margin-bottom:16px}h1{font-size:24px;margin:0}h2{font-size:22px;margin:0}h3{font-size:18px}p{overflow-wrap:anywhere}section,.logic-workspace,.logic-docs{display:grid;gap:12px}.logic-editor,.fold-panel{background:#fff;border:1px solid #d3dec8;border-radius:14px;padding:16px}.logic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}label{display:grid;gap:6px;margin-bottom:10px;font-weight:600}input,select,textarea,button{font:inherit;border-radius:9px;border:1px solid #bac9b0;padding:10px;max-width:100%;width:100%;background:white;color:inherit}textarea{resize:vertical}button{cursor:pointer;min-height:44px;margin:4px 0}.primary{background:#315d29;color:white;border:0}.secondary{background:#edf4e8}button:disabled{opacity:.5;cursor:default}.logic-evidence,.logic-document{background:#f9fbf7;border:1px solid #d8e3d1;border-radius:9px;padding:12px;margin-top:10px}.muted,.sub{color:#51634b;font-size:14px}summary{font-weight:700;cursor:pointer}a{color:#275824;overflow-wrap:anywhere}.fold-content{margin-top:12px}</style></head><body><main><header><h1>KOOGLE · SIECO</h1><p class="sub">모바일 독립판 · 페이지 검색 및 비교</p></header><section id="pg-workspace" class="logic-workspace">
+<div class="section-head"><div><h2>웹 페이지별 검색·논리 비교</h2><p class="sub">각 결과를 독립 피연산자 P번호로 관리하고 한 페이지를 고정해 나머지와 개별 연산합니다.</p></div></div>
+<form id="pg-search" class="logic-editor"><label>검색어<input id="pg-query" type="search" maxlength="160" required placeholder="예: 반도체 공급망"></label><input type="hidden" id="pg-mode" value="web"><button class="primary">Google 검색 열기</button><p id="pg-status" role="status" class="muted">이 독립 HTML판은 외부 검색 결과를 자동 가져오지 않습니다. 제목·주소·설명을 아래에 등록하세요.</p></form>
+<details class="fold-panel"><summary>웹 페이지 직접 등록 · 키 불필요</summary><form id="pg-add" class="fold-content logic-workspace"><label>페이지 제목<input id="pg-title" maxlength="200" required></label><label>원문 주소<input id="pg-url" type="url" required placeholder="https://…"></label><label>검색 요약 또는 직접 확인한 내용<textarea id="pg-description" maxlength="1500" rows="3"></textarea></label><button class="secondary">페이지 등록</button></form></details>
+<div class="logic-editor"><div class="logic-grid"><label>연산자<select id="pg-op"><option value="AND">AND · 공통</option><option value="OR">OR · 통합</option><option value="A_NOT_B">AND NOT · 기준에만</option><option value="B_NOT_A">역방향 AND NOT · 비교에만</option><option value="XOR">XOR · 한쪽에만</option></select></label><div><p id="pg-fixed" role="status">고정 기준 없음</p><button id="pg-unpin" type="button" class="secondary">고정 해제</button></div></div><p class="muted">아래 목록의 ‘기준 고정’ 버튼으로 A를 지정하세요. 각 B의 결과는 독립적으로 계산됩니다.</p><div class="logic-grid"><button id="pg-demo" class="secondary" type="button">가상 예제 추가</button><button id="pg-clear" class="secondary" type="button">목록 초기화</button></div><div id="pg-list" class="logic-docs"></div></div>
+<div class="logic-editor"><h3>페이지별 근거 및 설명</h3><div id="pg-pairs" aria-live="polite"></div><label>전체 서술문 (편집 가능)<textarea id="pg-narrative" rows="12"></textarea></label><div class="logic-grid"><button id="pg-copy" type="button" class="secondary">서술문 복사</button><button id="pg-voice" type="button" class="secondary">서술문 읽기</button></div><p id="pg-copy-status" role="status" class="muted"></p></div>
+</section></main><script>function logicTokens(text){
+ const stop=new Set(['그리고','그러나','또한','대한','관련','있다','없다','했다','한다','것이다','위해','통해','따라','이라는','대한','the','and','for','with','that','this','from','will','were','have','has','are','was','not','how','what','when','where','which','who','why','is','be','been','being','as','by','of','to','in','on','at','an','it','its','or','but','their','they','there','about','into','over','under','after','before','if','can','could','would','should']);
+ const terms=String(text||'').normalize('NFKC').toLocaleLowerCase('ko').match(/[\p{L}\p{N}][\p{L}\p{N}\-]*/gu)||[];
+ return [...new Set(terms.map(t=>/[가-힣]/.test(t)?t.replace(/(에서는|으로는|에게는|으로|에서|에게|까지|부터|은|는|이|가|을|를|의|에|와|과|도|만)$/u,''):t).filter(t=>t.length>1&&!stop.has(t)))].slice(0,200);
+}
+function pageRecord(raw,id){
+ const u=new URL(String(raw.link||''));
+ if(!['https:','http:'].includes(u.protocol)||u.username||u.password)throw Error('HTTP 또는 HTTPS 주소만 사용할 수 있습니다.');
+ u.hash='';
+ const title=String(raw.title||'').trim().slice(0,200);
+ if(!title)throw Error('페이지 제목이 필요합니다.');
+ return {id,title,link:u.href,source:String(raw.source||u.hostname).slice(0,120),description:String(raw.description||'').trim().slice(0,1500),kind:String(raw.kind||'직접 입력'),date:raw.date||null};
+}
+function pageCompare(a,b,op='AND'){
+ const ops=['AND','OR','A_NOT_B','B_NOT_A','XOR'];
+ if(!ops.includes(op)||!a||!b||a.id===b.id)throw Error('서로 다른 두 페이지와 올바른 연산자를 선택하세요.');
+ const at=logicTokens(a.title+' '+a.description),bt=logicTokens(b.title+' '+b.description);
+ const A=new Set(at),B=new Set(bt),common=at.filter(t=>B.has(t)),onlyA=at.filter(t=>!B.has(t)),onlyB=bt.filter(t=>!A.has(t));
+ const result={AND:common,OR:[...new Set([...at,...bt])],A_NOT_B:onlyA,B_NOT_A:onlyB,XOR:[...onlyA,...onlyB]}[op];
+ const label={AND:'공통 단어',OR:'두 페이지의 단어 합집합',A_NOT_B:'기준에만 있는 단어',B_NOT_A:'비교 페이지에만 있는 단어',XOR:'한쪽에만 있는 단어'}[op];
+ const formula=a.id+' '+({A_NOT_B:'AND NOT',B_NOT_A:'',AND:'AND',OR:'OR',XOR:'XOR'}[op])+' '+b.id;
+ const shown=op==='B_NOT_A'?b.id+' AND NOT '+a.id:formula;
+ const list=x=>x.join(', ')||'없음';
+ const narrative=[
+  shown+' — '+label+': '+result.length+'개 ('+list(result)+').',
+  a.id+' ['+a.source+'] '+a.title+' — '+(a.description||'설명 미제공')+' ('+a.kind+')',
+  b.id+' ['+b.source+'] '+b.title+' — '+(b.description||'설명 미제공')+' ('+b.kind+')',
+  '공통: '+list(common)+' / 기준에만: '+list(onlyA)+' / 비교에만: '+list(onlyB)+'.',
+  '제목과 제공된 설명의 표면 단어만 비교했습니다. '+(!a.description||!b.description?'일부 설명이 없어 판단 근거가 부족합니다. ':'')+'공통 단어는 주장 일치나 사실 확인을 뜻하지 않으며, 누락 단어는 사실의 부정을 뜻하지 않습니다.',
+  '출처 '+a.id+': '+a.link,'출처 '+b.id+': '+b.link
+ ].join('\n');
+ return {formula:shown,op,result,common,onlyA,onlyB,narrative};
+}
+function mountPageLogic(speech,standalone=false){
+ const el=id=>document.getElementById(id);if(!el('pg-workspace'))return;
+ const mk=(tag,text,cls)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x};
+ let pages=[],fixed=null,next=1,epoch=0;
+ function add(raw){const p=pageRecord(raw,'P'+String(next).padStart(2,'0'));if(pages.some(x=>x.link===p.link))return false;if(pages.length>=50)throw Error('최대 50페이지까지 등록할 수 있습니다.');pages.push(p);next++;return true}
+ function draw(){
+  const a=pages.find(p=>p.id===fixed),list=el('pg-list'),pairs=el('pg-pairs');list.replaceChildren();pairs.replaceChildren();
+  el('pg-fixed').textContent=a?'고정 A: '+a.id+' · '+a.title:'고정 기준 없음';el('pg-unpin').disabled=!a;
+  const results=[];
+  for(const p of pages){
+   const card=mk('div',undefined,'logic-evidence'),link=mk('a',p.id+' · '+p.title);link.href=p.link;link.target='_blank';link.rel='noopener noreferrer';
+   const pin=mk('button',p.id===fixed?'고정됨':'기준 고정','secondary');pin.type='button';pin.disabled=!!a;pin.onclick=()=>{fixed=p.id;draw()};
+   card.append(link,mk('p',p.source+' · '+p.kind+(p.date?' · '+p.date:''),'muted'),mk('p',p.description||'설명 미제공 — 링크에서 직접 확인하세요.'),pin);list.append(card);
+   if(a&&p.id!==a.id){
+    const r=pageCompare(a,p,el('pg-op').value);results.push(r.narrative);
+    const box=mk('details',undefined,'logic-document');box.open=pages.length<=5;box.append(mk('summary',r.formula+' · '+r.result.length+'개'),mk('p',r.narrative));box.lastChild.style.whiteSpace='pre-wrap';pairs.append(box);
+   }
+  }
+  if(!results.length)pairs.append(mk('p','기준 페이지를 고정하고 다른 페이지를 추가하세요.','muted'));
+  el('pg-narrative').value=results.join('\n\n──────────\n\n');el('pg-copy-status').textContent='';
+ }
+ el('pg-op').onchange=draw;el('pg-unpin').onclick=()=>{fixed=null;draw()};el('pg-clear').onclick=()=>{epoch++;pages=[];fixed=null;next=1;draw();el('pg-status').textContent='목록 초기화됨'};
+ el('pg-add').onsubmit=e=>{e.preventDefault();try{const ok=add({title:el('pg-title').value,link:el('pg-url').value,description:el('pg-description').value});el('pg-status').textContent=ok?'페이지 등록 완료':'이미 등록된 주소입니다.';if(ok)e.target.reset();draw()}catch(err){el('pg-status').textContent=err.message}};
+ el('pg-demo').onclick=()=>{try{for(const [title,description,path] of [['AI 반도체 연구','반도체 AI 공급망 연구','one'],['AI 투자 계획','AI 반도체 투자 계획','two'],['에너지 정책','에너지 공급망 정책','three']])add({title,description,link:'https://example.invalid/'+path,source:'가상 예제',kind:'가상 자료'});el('pg-status').textContent='가상 예제 등록 · 실제 웹 검색 결과가 아닙니다.';draw()}catch(err){el('pg-status').textContent=err.message}};
+ el('pg-search').onsubmit=async e=>{e.preventDefault();const q=el('pg-query').value.trim(),mode=el('pg-mode').value;if(!q)return;if(standalone){window.open('https://www.google.com/search?'+new URLSearchParams({q}), '_blank','noopener,noreferrer');el('pg-status').textContent='검색창을 열었습니다. 원하는 결과의 제목, 주소, 설명을 직접 등록하세요.';return}const token=++epoch;el('pg-status').textContent='검색 중…';
+  try{
+   const url=mode==='web'?'/api/page-web-search?'+new URLSearchParams({q}):'/api/world-news?'+new URLSearchParams({country:'KR',mode:'local',q});
+   const res=await fetch(url,{cache:'no-store'}),d=await res.json();if(token!==epoch)return;if(!res.ok||!d.ok)throw Error(d.error||'검색 연결 실패');
+   let n=0;for(const p of d.items||[]){if(pages.length>=50)break;try{if(add({...p,kind:p.kind||'뉴스 RSS 제목·요약'}))n++}catch{}}
+   draw();el('pg-status').textContent=n+'개 새 페이지 추가 · '+pages.length+'개 보관'+(pages.length>=50?' · 등록 한도 도달':'')+'.';if(!n)el('pg-status').textContent+=' 새 결과 없음 또는 중복.';
+  }catch(err){if(token===epoch)el('pg-status').textContent=err.message||'검색 실패'}
+ };
+ el('pg-copy').onclick=async()=>{try{if(!el('pg-narrative').value)throw Error();await navigator.clipboard.writeText(el('pg-narrative').value);el('pg-copy-status').textContent='복사 완료'}catch{el('pg-narrative').select();el('pg-copy-status').textContent='직접 선택하여 복사하세요.'}};
+ el('pg-voice').onclick=()=>speech?.read(el('pg-narrative').value);el('pg-voice').disabled=!speech?.available;
+ draw();
+}
+const speech={available:'speechSynthesis'in window&&'SpeechSynthesisUtterance'in window,read(text){if(!text||!this.available)return;window.speechSynthesis.cancel();const parts=text.match(/[^\n]{1,180}/g)||[];for(const part of parts){const u=new SpeechSynthesisUtterance(part);u.lang='ko-KR';window.speechSynthesis.speak(u)}}};
+mountPageLogic(speech,true);</script></body></html>
