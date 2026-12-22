@@ -1,0 +1,14 @@
+*.sqlite3*
+*.db*
+*.key
+*.log
+*.pyc
+__pycache__/
+app/*.json
+app/logs/
+app/koogle_*/
+runtime/*
+!runtime/python314._pth
+*.exe
+*.zip
+.env*
