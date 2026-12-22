@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 6 · 클라이언트 자동 업데이터 & 롤백 엔진 (koogle_client_updater.py, 기본 포트 8796)
@@ -44,7 +47,7 @@ VERSIONS_PATH = BASE_DIR / "koogle_local_versions.json"
 VAULT_KEY_PATH = BASE_DIR / "koogle_vault.key"
 DEV_MAIL_CFG_PATH = BASE_DIR / "koogle_dev_mail_config.json"
 DEV_MAIL_QUEUE_PATH = BASE_DIR / "koogle_dev_mail_queue.json"
-STAGING_DIR = BASE_DIR / "koogle_staging"
+STAGING_DIR = BASE_DIR / "koogle_staging" / "m6_checked"
 BACKUP_DIR = BASE_DIR / "koogle_backups"
 
 DEFAULT_PORT = 8796
@@ -166,8 +169,9 @@ def _load_local_versions() -> dict:
             raw = json.loads(VERSIONS_PATH.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 return raw
-        except Exception:
-            pass
+        except Exception as exc:
+            raise guard.Fault("K304") from exc
+        raise guard.Fault("K304")
     return {}
 
 
@@ -204,7 +208,7 @@ def _cleanup_old_binaries() -> None:
 
 def _get_module_inventory() -> list[dict]:
     local_vers = _load_local_versions()
-    staged_names = {p.name for p in STAGING_DIR.glob("*")} if STAGING_DIR.exists() else set()
+    staged_names = set(_READY)
     items = []
     for m in MANAGED_MODULES:
         fname = m["file"]
@@ -220,217 +224,189 @@ def _get_module_inventory() -> list[dict]:
             "local_ver": local_vers.get(fname, "0.0" if not fpath.exists() else "1.0"),
             "sha256": _sha256_file(fpath)[:12] if fpath.exists() else "-",
             "staged": fname in staged_names,
-            "has_backup": has_bak,
+            "has_backup": has_bak and fname in _NAMES and _restore_points(fname)[1].is_file(),
         })
     return items
 
 
-def check_updates_once(server_url: str = "") -> dict:
-    """메인 허브(/api/release/manifest)를 조회해 버전·SHA-256 비교 후 스테이징합니다."""
-    srv = (server_url or UPDATER_STATE.get("server_url") or _load_state().get("server_url") or "").strip().rstrip("/")
-    if srv:
-        UPDATER_STATE["server_url"] = srv
-        with M6_LOCK:
-            st = _load_state()
-            if st.get("server_url") != srv:
-                st["server_url"] = srv
-                _save_state(st)
-    if not srv:
-        UPDATER_STATE["online"] = False
-        UPDATER_STATE["status_msg"] = f"독립 실행 모드 (v{M6_VERSION})"
-        return {"ok": False, "error": "중앙 허브 주소(예: http://localhost:8790)를 입력하세요."}
+import socket
+import tempfile
+from urllib.parse import urlparse
+_UPDATE_LOCK=threading.RLock()
+_READY={}
+_NAMES={x['file']:x['port'] for x in MANAGED_MODULES if x['id']!='hub'}
 
-    UPDATER_STATE["last_check"] = time.strftime("%H:%M:%S")
-    try:
-        req = urllib.request.Request(f"{srv}/api/release/manifest", headers={"User-Agent": f"KOOGLE-M6/{M6_VERSION}"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            manifest = json.loads(resp.read().decode("utf-8"))
-        UPDATER_STATE["online"] = True
-        UPDATER_STATE["status_msg"] = f"중앙 허브 연결됨 (v{M6_VERSION})"
-        flush_dev_mail_queue()
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
 
-        remote_files = manifest.get("files") or {}
-        local_vers = _load_local_versions()
-        staged_list = []
+def _get_bytes(url,limit):
+    with urllib.request.build_opener(_NoRedirect()).open(url,timeout=10) as r:
+        data=r.read(limit+1)
+    if len(data)>limit:raise ValueError('배포 파일 크기가 제한을 초과했습니다.')
+    return data
 
-        for fname, info in remote_files.items():
-            safe_name = Path(fname).name
-            r_ver = str(info.get("version") or "1.0")
-            r_sha = str(info.get("sha256") or "")
-            cur_path = BASE_DIR / safe_name
-            cur_sha = _sha256_file(cur_path)
-            l_ver = local_vers.get(safe_name, "0.0" if not cur_path.exists() else "1.0")
+def _remote(srv):
+    u=urlparse(srv)
+    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.path or u.query or u.fragment:
+        raise ValueError('허브 주소와 포트만 입력하세요.')
+    meta=json.loads(_get_bytes(srv+'/api/release/manifest',500000))
+    files=meta['files']
+    if not isinstance(files,dict) or any(k not in _NAMES for k in files):raise ValueError('배포 목록 대상 확인 필요')
+    return files
 
-            need_dl = False
-            if r_sha and r_sha != cur_sha:
-                if _is_newer_version(r_ver, l_ver) or not cur_path.exists() or safe_name not in local_vers:
-                    need_dl = True
-            if not need_dl:
-                continue
+def _write(path,data):
+    path.parent.mkdir(exist_ok=True,parents=True)
+    if path.is_symlink() or path.parent.is_symlink():raise ValueError('연결된 파일 경로는 사용할 수 없습니다.')
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            f.write(data);f.flush();os.fsync(f.fileno())
+        except BaseException:
+            f.close();tmp.unlink(missing_ok=True);raise
+    try:os.replace(tmp,path)
+    finally:tmp.unlink(missing_ok=True)
 
-            f_url = f"{srv}/api/release/file?name={quote(safe_name)}"
-            with urllib.request.urlopen(f_url, timeout=15) as fr:
-                raw = fr.read()
-            dl_sha = hashlib.sha256(raw).hexdigest()
-            if r_sha and dl_sha != r_sha:
-                _append_log("검증실패", f"{safe_name}: SHA-256 불일치", False)
-                continue
+def _validate(name,data,info):
+    if not data or len(data)!=info.get('size') or hashlib.sha256(data).hexdigest()!=info.get('sha256'):
+        raise ValueError(name+' 파일 크기 또는 SHA-256 검증 실패')
+    if not guard.credited(data):raise ValueError(guard.LOCK_MESSAGE)
+    compile(data,name,'exec')
 
-            STAGING_DIR.mkdir(parents=True, exist_ok=True)
-            stg_path = STAGING_DIR / safe_name
-            stg_path.write_bytes(raw)
-            if stg_path.suffix == ".py":
-                try:
-                    py_compile.compile(str(stg_path), doraise=True)
-                except Exception as ce:
-                    stg_path.unlink(missing_ok=True)
-                    _append_log("문법오류", f"{safe_name}: 스테이징 문법 검증 실패 ({ce})", False)
+def _clear():
+    _READY.clear()
+    UPDATER_STATE.update(pending_files=[],update_ready=False)
+
+def _log(kind,text,ok):
+    try:_append_log(kind,text,ok)
+    except Exception as exc:guard.report(exc,'update_log')
+
+def check_updates_once(server_url=''):
+    with _UPDATE_LOCK:
+        _clear()
+        UPDATER_STATE.update(last_check=time.strftime('%H:%M:%S'),online=False)
+        try:
+            srv=(server_url or UPDATER_STATE.get('server_url') or _load_state().get('server_url') or '').strip().rstrip('/')
+            if not srv:raise ValueError('중앙 허브 주소를 입력하세요.')
+            files=_remote(srv)
+            UPDATER_STATE.update(online=True,server_url=srv)
+            with M6_LOCK:
+                st=_load_state()
+                if st.get('server_url')!=srv:
+                    st['server_url']=srv;_save_state(st)
+            vers=_load_local_versions()
+            plan={}
+            for name,info in files.items():
+                path=BASE_DIR/name
+                if path.is_symlink() or not path.is_file():raise ValueError(name+' 원본 누락. 전체 ZIP을 확인하세요.')
+                sha=_sha256_file(path)
+                version=str(info.get('version',''))
+                if not re.fullmatch(r'[0-9]+(?:[.][0-9]+)*',version) or not re.fullmatch('[0-9a-f]{64}',str(info.get('sha256',''))):
+                    raise ValueError(name+' 배포 버전 또는 해시 형식 오류')
+                if info['sha256']==sha:continue
+                if not _is_newer_version(version,vers.get(name,'1.0')):
+                    if _ver_tuple(version)==_ver_tuple(vers.get(name,'1.0')):raise ValueError(name+' 같은 버전인데 내용이 다릅니다. 상위 버전으로 등록하세요.')
                     continue
-            staged_list.append({"file": safe_name, "version": r_ver, "sha256": dl_sha[:12]})
+                data=_get_bytes(srv+'/api/release/file?name='+quote(name),5000000)
+                _validate(name,data,info)
+                _write(STAGING_DIR/name,data)
+                plan[name]=(info,sha)
+            _READY.update(plan)
+            UPDATER_STATE["batch"]=guard.release_code(files)+"-"+",".join(sorted(plan))
+            UPDATER_STATE["remote"]=urlsplit(srv).hostname not in ("localhost","127.0.0.1","::1")
+            msg=f'검증 완료 · 적용 대기 {len(plan)}건' if plan else ('등록된 상위 버전이 없습니다.' if files else '허브에 등록된 배포 파일이 없습니다.')
+            UPDATER_STATE.update(status_msg=msg,update_ready=bool(plan),pending_files=list(plan))
+            return dict(ok=True,update_ready=bool(plan),staged=list(plan),message=msg)
+        except Exception as exc:
+            _clear()
+            msg='점검 실패 · '+(str(exc)[:140] if isinstance(exc,(ValueError,SyntaxError)) else '서버 연결, 배포 목록과 저장 위치를 확인하세요.')
+            UPDATER_STATE['status_msg']=msg
+            _log('점검 실패',msg,False)
+            return dict(ok=False,error=msg)
 
-        existing_staged = [p.name for p in STAGING_DIR.glob("*")] if STAGING_DIR.exists() else []
-        UPDATER_STATE["pending_files"] = existing_staged
-        UPDATER_STATE["update_ready"] = len(existing_staged) > 0
-        if existing_staged:
-            UPDATER_STATE["status_msg"] = f"업데이트 대기 {len(existing_staged)}건"
-            if staged_list:
-                _append_log("스테이징", ", ".join(f"{x['file']}(v{x['version']})" for x in staged_list), True)
-            return {
-                "ok": True,
-                "update_ready": True,
-                "staged": existing_staged,
-                "message": f"🔔 새 버전 {len(existing_staged)}건 스테이징 완료! 상단 배너를 눌러 교체하세요.",
-            }
-        return {"ok": True, "update_ready": False, "staged": [], "message": "✅ 모든 모듈이 최신 상태입니다."}
-    except Exception as e:
-        UPDATER_STATE["online"] = False
-        UPDATER_STATE["status_msg"] = "오프라인 로컬 업무 중"
-        return {"ok": False, "error": f"중앙 허브 연결 실패 (오프라인 유지): {e}"}
+def _stopped(name):
+    if name==Path(__file__).name:return
+    with socket.socket() as s:
+        s.settimeout(.4)
+        if s.connect_ex(('127.0.0.1',_NAMES[name]))==0:
+            raise ValueError(name+' 작업을 저장하고 허브에서 해당 모듈만 종료한 뒤 다시 시도하세요.')
 
+def _restore_points(name):
+    return BACKUP_DIR/(Path(name).stem+'_latest_good.py'),BACKUP_DIR/(Path(name).stem+'_rollback.json')
 
-def apply_staged_updates() -> dict:
-    """스테이징된 모듈을 백업(_latest_good + 타임스탬프) 후 안전 교체하며, 실패 시 자동 롤백합니다."""
-    if not STAGING_DIR.exists():
-        return {"ok": False, "error": "대기 중인 업데이트 파일이 없습니다."}
-    staged_files = [p for p in STAGING_DIR.iterdir() if p.is_file()]
-    if not staged_files:
-        return {"ok": False, "error": "대기 중인 업데이트 파일이 없습니다."}
-
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    local_vers = _load_local_versions()
-    manifest_vers = {}
-    srv = UPDATER_STATE.get("server_url") or _load_state().get("server_url") or ""
-    if srv:
+def apply_staged_updates(pin='',expected=None):
+    with _UPDATE_LOCK:
+        if not _READY:return dict(ok=False,error='검증된 대기 파일이 없습니다. 먼저 점검하세요.')
+        srv=UPDATER_STATE['server_url']
+        replaced=[];before={};new={}
         try:
-            with urllib.request.urlopen(f"{srv.rstrip('/')}/api/release/manifest", timeout=3) as resp:
-                mf = json.loads(resp.read().decode("utf-8"))
-                for k, v in (mf.get("files") or {}).items():
-                    manifest_vers[k] = str(v.get("version") or "1.0")
-        except Exception:
-            pass
+            files=_remote(srv)
+            proof=guard.release_code(files)
+            if expected is not None and expected!=UPDATER_STATE.get('batch'):
+                raise ValueError('확인 중 목록이 변경되었습니다. 다시 점검하세요.')
+            if urlsplit(srv).hostname not in ('127.0.0.1','localhost','::1') and pin.strip().lower()!=proof:
+                raise ValueError('서버 PC에 표시된 배포 확인 코드와 일치하지 않습니다.')
+            versions=_load_local_versions()
+            for name,(info,oldsha) in _READY.items():
+                if name not in _NAMES or files.get(name)!=info:raise ValueError('배포 정보 변경. 다시 점검하세요.')
+                _stopped(name)
+                src=STAGING_DIR/name
+                if src.is_symlink() or src.parent.is_symlink():raise ValueError('대기 경로 확인 필요')
+                data=src.read_bytes();_validate(name,data,info)
+                old=(BASE_DIR/name).read_bytes()
+                if hashlib.sha256(old).hexdigest()!=oldsha:raise ValueError('설치된 파일 변경. 먼저 다시 점검하세요.')
+                before[name]=old;new[name]=data
+            for name,old in before.items():
+                bak,meta=_restore_points(name)
+                _write(BACKUP_DIR/(name+'.'+str(time.time_ns())+'.bak'),old)
+                _write(bak,old)
+                _atomic_write_json(meta,dict(version=versions.get(name,'1.0'),sha256=hashlib.sha256(old).hexdigest()))
+            for name,data in new.items():
+                _stopped(name)
+                _write(BASE_DIR/name,data);replaced.append(name)
+                _validate(name,(BASE_DIR/name).read_bytes(),files[name])
+                versions[name]=files[name]['version']
+            _save_local_versions(versions)
+        except Exception as exc:
+            failed=[]
+            for name in reversed(replaced):
+                try:_write(BASE_DIR/name,before[name])
+                except Exception:failed.append(name)
+            msg='적용 중단 · '+str(exc)[:180]
+            if failed:msg+=' / 수동 복구 필요 '+', '.join(failed)
+            elif replaced:msg+=' / 변경분 원상 복구'
+            _clear();UPDATER_STATE['status_msg']=msg
+            _log('적용 실패',msg,False);return dict(ok=False,error=msg)
+        _clear()
+        for name in replaced:
+            try:(STAGING_DIR/name).unlink(missing_ok=True)
+            except OSError:pass
+        msg='교체 완료 · '+', '.join(replaced)+' · 허브에서 변경 모듈을 다시 실행하세요. 모듈 6은 재실행 후 반영됩니다.'
+        UPDATER_STATE['status_msg']=msg
+        _log('업데이트 적용',msg,True)
+        return dict(ok=True,replaced=replaced,rolled_back=[],message=msg)
 
-    replaced = []
-    rolled_back = []
-    self_restart_needed = False
-    self_name = Path(sys.executable).name if getattr(sys, "frozen", False) else Path(__file__).name
-
-    local_ip = "127." + "0.0.1"
-    port_map = {m["file"]: m["port"] for m in MANAGED_MODULES}
-
-    for stg in staged_files:
-        fname = stg.name
-        dst = BASE_DIR / fname
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        good_bak = BACKUP_DIR / f"{dst.stem}_latest_good{dst.suffix}"
-        ts_bak = BACKUP_DIR / f"{dst.stem}_{ts}{dst.suffix}"
-        old_path = dst.with_name(dst.name + ".old")
-
-        if fname != self_name and fname in port_map:
-            try:
-                req = urllib.request.Request(
-                    f"http://{local_ip}:{port_map[fname]}/api/shutdown",
-                    data=b"{}",
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                urllib.request.urlopen(req, timeout=2)
-                time.sleep(0.4)
+def rollback_module(fname):
+    with _UPDATE_LOCK:
+        if fname not in _NAMES:return dict(ok=False,error='대상 모듈을 확인하세요.')
+        try:
+            _stopped(fname)
+            bak,meta=_restore_points(fname)
+            if not meta.is_file():raise ValueError('검증 기록이 있는 직전 백업이 없습니다.')
+            old=bak.read_bytes();info=json.loads(meta.read_text(encoding='utf-8'))
+            _validate(fname,old,dict(info,size=len(old)))
+            target=BASE_DIR/fname
+            current=target.read_bytes()
+            vers=_load_local_versions();vers[fname]=info['version']
+            _write(BACKUP_DIR/(fname+'.'+str(time.time_ns())+'.before-rollback'),current)
+            _write(target,old)
+            try:_save_local_versions(vers)
             except Exception:
-                pass
-
-        try:
-            if dst.exists():
-                shutil.copy2(dst, good_bak)
-                shutil.copy2(dst, ts_bak)
-                if old_path.exists():
-                    old_path.unlink()
-                os.replace(dst, old_path)
-
-            shutil.copy2(stg, dst)
-            if dst.suffix == ".py":
-                py_compile.compile(str(dst), doraise=True)
-
-            local_vers[fname] = manifest_vers.get(fname, local_vers.get(fname, "1.0"))
-            stg.unlink(missing_ok=True)
-            replaced.append(fname)
-            if fname == self_name:
-                self_restart_needed = True
-        except Exception as e:
-            if good_bak.exists():
-                shutil.copy2(good_bak, dst)
-            elif old_path.exists():
-                os.replace(old_path, dst)
-            rolled_back.append(f"{fname}({e})")
-
-    _save_local_versions(local_vers)
-    UPDATER_STATE["pending_files"] = [p.name for p in STAGING_DIR.glob("*")] if STAGING_DIR.exists() else []
-    UPDATER_STATE["update_ready"] = len(UPDATER_STATE["pending_files"]) > 0
-
-    if rolled_back and not replaced:
-        _append_log("자동롤백", ", ".join(rolled_back), False)
-        return {"ok": False, "error": f"교체 실패로 자동 롤백되었습니다: {', '.join(rolled_back)}"}
-
-    msg = f"⚡ {len(replaced)}개 모듈 백업·교체 완료 ({', '.join(replaced)})"
-    if rolled_back:
-        msg += f" / 일부 롤백: {', '.join(rolled_back)}"
-    _append_log("업데이트적용", msg, True)
-
-    if self_restart_needed:
-        cur_self = Path(sys.executable) if getattr(sys, "frozen", False) else BASE_DIR / self_name
-        cmd = [sys.executable, str(cur_self), *sys.argv[1:]] if cur_self.suffix == ".py" else [str(cur_self), *sys.argv[1:]]
-        subprocess.Popen(cmd)
-        if SERVER_REF["server"]:
-            threading.Thread(target=SERVER_REF["server"].shutdown, daemon=True).start()
-
-    return {"ok": True, "replaced": replaced, "rolled_back": rolled_back, "message": msg}
-
-
-def rollback_module(fname: str) -> dict:
-    """지정한 모듈 파일을 직전 정상 백업(_latest_good 또는 최신 타임스탬프 백업)으로 수동 롤백합니다."""
-    safe_name = Path(fname or "").name
-    if not safe_name:
-        return {"ok": False, "error": "롤백할 파일명을 선택하세요."}
-    dst = BASE_DIR / safe_name
-    good_bak = BACKUP_DIR / f"{dst.stem}_latest_good{dst.suffix}"
-
-    bak_src = good_bak if good_bak.exists() else None
-    if not bak_src and BACKUP_DIR.exists():
-        cands = sorted(BACKUP_DIR.glob(f"{dst.stem}_*{dst.suffix}"), reverse=True)
-        if cands:
-            bak_src = cands[0]
-    if not bak_src or not bak_src.exists():
-        return {"ok": False, "error": f"{safe_name}의 백업 파일이 없습니다."}
-
-    if bak_src.suffix == ".py":
-        try:
-            py_compile.compile(str(bak_src), doraise=True)
-        except Exception as ce:
-            return {"ok": False, "error": f"백업 파일 문법 손상으로 롤백 중단: {ce}"}
-
-    shutil.copy2(bak_src, dst)
-    _append_log("수동롤백", f"{safe_name} <- {bak_src.name}", True)
-    return {"ok": True, "message": f"⏪ {safe_name}을(를) 직전 백업본({bak_src.name})으로 복구했습니다."}
-
+                _write(target,current);raise
+            _clear();msg=f'{fname} 복원 완료. 해당 모듈을 다시 실행하세요.'
+            UPDATER_STATE['status_msg']=msg
+            _log('수동 롤백',msg,True);return dict(ok=True,message=msg)
+        except Exception as exc:return dict(ok=False,error='복구 중단 · '+str(exc)[:160])
 
 def _updater_loop() -> None:
     while UPDATER_STATE.get("server_url"):
@@ -439,7 +415,7 @@ def _updater_loop() -> None:
         except Exception as exc:
             guard.report(exc, "update")
             time.sleep(25)
-        time.sleep(5)
+        time.sleep(300)
 
 
 def run_nl_command(cmd: str) -> dict:
@@ -460,8 +436,7 @@ def run_nl_command(cmd: str) -> dict:
             r = check_updates_once()
             reply = r.get("message") or r.get("error") or "점검을 완료했습니다."
         elif "적용" in raw or "교체" in raw or "업데이트" in raw:
-            r = apply_staged_updates()
-            reply = r.get("message") or r.get("error") or "업데이트를 적용했습니다."
+            reply = "먼저 점검한 뒤 대기 파일 적용 버튼으로 확인하세요."
         elif "상태" in raw or "버전" in raw or "목록" in raw:
             inv = _get_module_inventory()
             lines = [
@@ -496,77 +471,9 @@ def _load_dev_mail_cfg() -> dict:
     return {"sender": "", "receiver": "", "smtp_host": "smtp.gmail.com", "smtp_port": 587, "app_pw": ""}
 
 
-def flush_dev_mail_queue() -> int:
-    if not DEV_MAIL_QUEUE_PATH.exists():
-        return 0
-    cfg = _load_dev_mail_cfg()
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if not (cfg.get("sender") and cfg.get("receiver") and pw):
-        return 0
-    try:
-        q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        if not isinstance(q, list) or not q:
-            return 0
-    except Exception:
-        return 0
-
-    sent = 0
-    remain = []
-    try:
-        with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-            s.starttls()
-            s.login(cfg["sender"], pw)
-            for item in q:
-                try:
-                    em = EmailMessage()
-                    em["Subject"] = item.get("subject", "[KOOGLE] 대기 문의")
-                    em["From"] = cfg["sender"]
-                    em["To"] = cfg["receiver"]
-                    em.set_content(item.get("body", ""))
-                    s.send_message(em)
-                    sent += 1
-                except Exception:
-                    remain.append(item)
-    except Exception:
-        return 0
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, remain)
-    if sent:
-        _append_log("대기메일발송", f"오프라인 대기 큐 메일 {sent}건 자동 발송 완료", True)
-    return sent
-
-
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    cfg = _load_dev_mail_cfg()
-    payload = {
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "subject": subject.strip() or "[KOOGLE M6] 업데이터 문의",
-        "body": f"[모듈] KOOGLE 모듈 6 (v{M6_VERSION})\n[OS] {sys.platform}\n\n{message.strip()}",
-    }
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if cfg.get("sender") and cfg.get("receiver") and pw:
-        try:
-            em = EmailMessage()
-            em["Subject"] = payload["subject"]
-            em["From"] = cfg["sender"]
-            em["To"] = cfg["receiver"]
-            em.set_content(payload["body"])
-            with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-                s.starttls()
-                s.login(cfg["sender"], pw)
-                s.send_message(em)
-            return {"ok": True, "queued": False, "message": "✅ 개발자에게 메일을 발송했습니다."}
-        except Exception as e:
-            payload["error"] = str(e)
-
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(payload)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-30:])
-    return {"ok": True, "queued": True, "message": "📨 오프라인/SMTP 미설정 상태여서 대기 큐에 저장했습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,6,subject,message,_load_dev_mail_cfg,vault_decrypt)
 
 
 HTML_M6 = r"""<!doctype html>
@@ -629,7 +536,7 @@ th{background:#f8fafc;position:sticky;top:0}
 
 <div id="upd-banner" class="upd-banner" hidden>
   <div><strong>🔔 새 버전 업데이트가 준비되었습니다!</strong> <span id="upd-sub"></span></div>
-  <button type="button" class="green" onclick="applyUpdates()" title="업무 중 강제 종료하지 않고, 클릭 시 안전하게 백업·교체 후 재시작합니다.">⚡ 지금 백업·교체 후 재시작</button>
+  <button type="button" class="green" onclick="applyUpdates()" title="대상 모듈을 종료한 뒤 백업·교체 후 재시작합니다.">⚡ 지금 백업·교체 후 재시작</button>
 </div>
 
 <div class="wrap">
@@ -772,7 +679,13 @@ async function checkNow(){
 
 async function applyUpdates(){
   try{
-    const d=await apiJson('/api/m6/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const {updater:u}=await apiJson('/api/m6/state');
+    if(!u.update_ready){toast('먼저 업데이트를 점검하세요.');return;}
+    if($('srv-url').value.trim().replace(/\/+$/,'')!==u.server_url){toast('주소가 달라졌습니다. 먼저 점검하세요.');return;}
+    if(!confirm(u.pending_files.join(', ')+' 교체 전 작업을 저장하고 대상 모듈을 종료하세요. 계속할까요?'))return;
+    const pin=u.remote?prompt('서버 PC의 배포 확인 코드 32자리를 별도로 확인해 입력하세요.'):'';
+    if(pin===null)return;
+    const d=await apiJson('/api/m6/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin,batch:u.batch})});
     toast(d.message); loadState();
   }catch(e){toast(e.message); loadState();}
 }
@@ -786,6 +699,7 @@ async function rollbackFile(file){
 }
 
 async function sendNl(preset){
+  if(preset==="업데이트 적용")return applyUpdates();
   const v=(preset!==undefined?preset:$('nl-input').value).trim(); if(!v)return; if(preset===undefined)$('nl-input').value='';
   try{
     const d=await apiJson('/api/m6/nl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:v})});
@@ -793,7 +707,7 @@ async function sendNl(preset){
   }catch(e){toast(e.message);}
 }
 
-async function sendMail(){try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
+async function sendMail(){if(!confirm('개인정보와 비밀키를 제외했나요? 설정된 개발자 주소로 전송하며 실패 시 PC에 보관합니다.'))return;try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
 async function shutdownServer(){if(!confirm('모듈 6 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
 
 initTips();
@@ -829,7 +743,7 @@ class M6Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         if u.path == "/":
-            return self._reply(200, HTML_M6, "text/html")
+            return self._reply(200, guard.help_page(HTML_M6, 6), "text/html")
         if u.path == "/api/m6/state":
             st = _load_state()
             return self._json(200, {
@@ -848,6 +762,8 @@ class M6Handler(BaseHTTPRequestHandler):
             local_ip = "127." + "0.0.1"
             if (self.headers.get("Host") or "").split(":")[0] not in (local_ip, "localhost"):
                 return self._json(403, {"ok": False, "error": "로컬 호스트에서만 접근할 수 있습니다."})
+            if self.headers.get_content_type()!="application/json" or self.headers.get("Origin") not in (None,"http://"+self.headers["Host"]):
+                return self._json(403,{"ok":False,"error":"모듈 6 창에서만 요청하세요."})
             body = guard.body(self,1_000_000)
 
             if u.path == "/api/shutdown":
@@ -859,7 +775,7 @@ class M6Handler(BaseHTTPRequestHandler):
                 r = check_updates_once(body.get("server_url", ""))
                 return self._json(200 if r.get("ok") else 400, r)
             if u.path == "/api/m6/apply":
-                r = apply_staged_updates()
+                r = apply_staged_updates(body.get("pin",""),body.get("batch",""))
                 return self._json(200 if r.get("ok") else 400, r)
             if u.path == "/api/m6/rollback":
                 r = rollback_module(body.get("file", ""))
@@ -884,7 +800,7 @@ if __name__ == "__main__":
     # RC3 시험판에서는 기존 .old 백업을 자동 삭제하지 않습니다.
     _ensure_vault_key()
     saved_srv = _load_state().get("server_url", "")
-    srv_url = (args.server or saved_srv or "").strip().rstrip("/")
+    srv_url = (saved_srv or args.server or "").strip().rstrip("/")
     if srv_url:
         UPDATER_STATE["server_url"] = srv_url
 

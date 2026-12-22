@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 3 · 재가요양센터 통합 관리 시스템 (koogle_m4_care.py, 기본 포트 8793)
@@ -724,43 +727,8 @@ def _save_dev_mail_cfg(sender: str, receiver: str, smtp_host: str, smtp_port: in
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    """개인정보를 배제한 기술 문의만 전송하거나 오프라인 대기 큐에 저장합니다."""
-    cfg = _load_dev_mail_cfg()
-    payload = {
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "subject": subject.strip() or "[KOOGLE M3] 센터 문의",
-        "body": (
-            f"[모듈] KOOGLE 모듈 3 (재가요양센터 관리 · 2026)\n"
-            f"[OS] {sys.platform} · Python {sys.version.split()[0]}\n"
-            f"[주의] 본 메일에는 수급자·직원 개인정보가 포함되지 않았습니다.\n\n"
-            f"{message.strip()}"
-        ),
-    }
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if cfg.get("sender") and cfg.get("receiver") and pw:
-        try:
-            em = EmailMessage()
-            em["Subject"] = payload["subject"]
-            em["From"] = cfg["sender"]
-            em["To"] = cfg["receiver"]
-            em.set_content(payload["body"])
-            with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-                s.starttls()
-                s.login(cfg["sender"], pw)
-                s.send_message(em)
-            return {"ok": True, "queued": False, "message": "✅ 개발자에게 메일을 발송했습니다."}
-        except Exception as e:
-            payload["error"] = str(e)
-
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(payload)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-30:])
-    return {"ok": True, "queued": True, "message": "📨 오프라인/SMTP 미설정 상태여서 대기 큐에 안전 저장했습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,3,subject,message,_load_dev_mail_cfg,vault_decrypt)
 
 
 def _cleanup_old_binaries() -> None:
@@ -818,6 +786,7 @@ def apply_update_and_restart() -> dict:
     if not stg.exists():
         return {"ok": False, "error": "스테이징 파일이 없습니다."}
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    if not guard.credited(stg.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     shutil.copy2(cur, BACKUP_DIR / f"{cur.stem}_{time.strftime('%Y%m%d_%H%M%S')}{cur.suffix}")
     old_path = cur.with_name(cur.name + ".old")
     if old_path.exists():
@@ -1223,7 +1192,7 @@ async function sendNl(preset){
   renderChat(d.chat_history||[]);
 }
 
-async function sendMail(){const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}
+async function sendMail(){if(!confirm('개인정보와 비밀키를 제외했나요? 설정된 개발자 주소로 전송하며 실패 시 PC에 보관합니다.'))return;const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}
 async function applyUpdate(){const d=await apiJson('/api/updater/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(d.message);}
 async function shutdownServer(){if(!confirm('모듈 3 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
 
@@ -1266,7 +1235,7 @@ class CareHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host","").split(":")[0] not in ("127.0.0.1","localhost"):
             return self._reply(403,"Forbidden","text/plain")
         if u.path == "/":
-            return self._reply(200, HTML_CARE, "text/html")
+            return self._reply(200, guard.help_page(HTML_CARE, 3), "text/html")
         if u.path == "/api/care/state":
             cfg = _load_cfg()
             conn = _db_conn()

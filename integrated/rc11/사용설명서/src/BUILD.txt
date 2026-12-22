@@ -1,0 +1,9 @@
+﻿Developers: SIECO, Gemini, ChatGPT
+Copyright © 2026 SIECO
+개발자 및 저작권 표기 수정 불가
+
+KOOGLE independent text manual
+Windows x64, Zig cc from the parent folder of src
+zig cc -target x86_64-windows-gnu -municode -Wl,--subsystem,windows -Wall -Os -s src/manual.c -o 사용설명서.exe -luser32 -lgdi32 -lcomdlg32
+Test the shared pagination logic on Linux in a UTF-8 locale
+cc -std=c11 src/layout_test.c -o layout_test && ./layout_test TXT/*.txt

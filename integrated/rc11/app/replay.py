@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 """한 종목의 첫 시가 매수 후 종가 신호로 다음 시가에 매도하는 별도 비교 도구."""
 import argparse, csv, math, datetime
 import k3 as k

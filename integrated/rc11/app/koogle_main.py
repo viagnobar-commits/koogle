@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 중앙 허브 · 전 모듈 통합 관리·패치·단방향 배포·메일 허브 (koogle_main.py, 기본 포트 8790)
@@ -303,6 +306,7 @@ def restore_txt_to_py() -> dict:
         txt_p = py_p.with_suffix(".txt")
         if txt_p.exists():
             try:
+                if not guard.credited(txt_p.read_bytes()):continue
                 py_compile.compile(str(txt_p), doraise=True)
                 shutil.copy2(txt_p, py_p)
                 restored.append(py_p.name)
@@ -342,6 +346,7 @@ def publish_to_releases(fname: str, version: str = "", changelog: str = "") -> d
     src = BASE_DIR / safe
     if safe not in {m["file"] for m in MODULES} or not src.is_file() or src.is_symlink():
         return {"ok": False, "error": f"배포할 파일이 없습니다: {safe}"}
+    if not guard.credited(src.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     if src.suffix == ".py":
         try:
             py_compile.compile(str(src), doraise=True)
@@ -350,12 +355,20 @@ def publish_to_releases(fname: str, version: str = "", changelog: str = "") -> d
 
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
     dst = RELEASES_DIR / safe
-    shutil.copy2(src, dst)
-    sha = _sha256_file(dst)
+    sha = _sha256_file(src)
     ver = (version or time.strftime("%Y.%m.%d.%H%M")).strip()
 
     mf = load_manifest()
     files = mf.get("files") or {}
+    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)*",ver):
+        return {"ok":False,"error":"배포 버전은 숫자와 점만 사용하세요."}
+    old=files.get(safe)
+    if old and old.get("sha256")!=sha and tuple(map(int,ver.split(".")))<=tuple(map(int,re.findall(r"\d+",str(old.get("version",""))))):
+        return {"ok":False,"error":"기존 배포보다 높은 버전을 입력하세요."}
+    if dst.is_symlink():return {"ok":False,"error":"배포 경로 확인 필요"}
+    temp=dst.with_suffix("."+secrets.token_hex(6)+".tmp")
+    shutil.copy2(src,temp)
+    os.replace(temp,dst)
     files[safe] = {
         "version": ver,
         "sha256": sha,
@@ -366,12 +379,16 @@ def publish_to_releases(fname: str, version: str = "", changelog: str = "") -> d
     mf["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     mf["files"] = files
     _atomic_write_json(MANIFEST_PATH, mf)
+    code=guard.release_code(files)
+    print("배포 확인 코드",code,flush=True)
+    (RELEASES_DIR/"배포확인코드.txt").write_text(code,encoding="ascii")
     return {"ok": True, "file": safe, "version": ver, "sha256": sha[:12], "message": f"📦 배포함 등록 완료: {safe} (v{ver})"}
 
 
 def patch_source(fname: str, content: str, publish: bool = False, version: str = "", changelog: str = "") -> dict:
     safe = Path(fname or "").name
     target = BASE_DIR / safe
+    if not guard.credited(content.encode()) or not content.removeprefix(guard.NOTICE).strip():return dict(ok=False,error=guard.LOCK_MESSAGE)
     if safe not in {m["file"] for m in MODULES} or target.is_symlink() or not content.strip():
         return {"ok": False, "error": ".py 모듈 파일만 수정할 수 있습니다."}
 
@@ -476,32 +493,8 @@ def _save_dev_mail_cfg(sender: str, receiver: str, smtp_host: str, smtp_port: in
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    cfg = _load_dev_mail_cfg()
-    payload = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "subject": subject.strip() or "[KOOGLE HUB] 문의", "body": message.strip()}
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if cfg.get("sender") and cfg.get("receiver") and pw:
-        try:
-            em = EmailMessage()
-            em["Subject"] = payload["subject"]
-            em["From"] = cfg["sender"]
-            em["To"] = cfg["receiver"]
-            em.set_content(payload["body"])
-            with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-                s.starttls()
-                s.login(cfg["sender"], pw)
-                s.send_message(em)
-            return {"ok": True, "queued": False, "message": "✅ 개발자에게 메일을 발송했습니다."}
-        except Exception as e:
-            payload["error"] = str(e)
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(payload)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-30:])
-    return {"ok": True, "queued": True, "message": "📨 오프라인/SMTP 미설정 상태여서 대기 큐에 저장했습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,0,subject,message,_load_dev_mail_cfg,vault_decrypt)
 
 
 HTML_HUB = r"""<!doctype html>
@@ -627,7 +620,7 @@ header,#work-tabs{flex:none}
           <button type="button" class="ghost" onclick="loadSource()">불러오기</button>
           <button type="button" class="ghost" onclick="showDiff()">🔍 Diff 비교</button>
         </div>
-        <textarea id="ed-code" class="code" placeholder="[불러오기]를 누르면 해당 모듈 소스가 표시됩니다."></textarea>
+        <small>개발자 및 저작권 표기 수정 불가 · F1에서 확인</small><textarea id="ed-code" class="code" placeholder="[불러오기]를 누르면 해당 모듈 소스가 표시됩니다."></textarea>
         <div class="row" style="margin-top:8px">
           <input id="ed-ver" type="text" placeholder="배포 버전 (예: 2026.2)" style="width:140px" />
           <input id="ed-note" type="text" placeholder="변경 이력 메모" style="flex:1" />
@@ -662,8 +655,10 @@ header,#work-tabs{flex:none}
       <button type="button" onclick="$('mail-modal').hidden=true">닫기</button>
     </div>
     <div style="display:grid;gap:8px">
+      <button type="button" class="ghost" onclick="reviewFeedback()">저장한 문의 확인 · 개별 발송</button>
+      <div id="outbox" hidden style="max-height:210px;overflow:auto"></div>
       <input id="m-subj" type="text" placeholder="제목" />
-      <textarea id="m-msg" rows="4" placeholder="내용을 입력하세요."></textarea>
+      <textarea id="m-msg" rows="4" placeholder="메뉴, 발생 시각, 재현 순서, 기대 결과, 실제 결과와 오류 코드. 개인자료와 키는 제외하세요."></textarea>
       <button type="button" class="primary" onclick="sendMail()">발송 / 대기 큐 저장</button>
     </div>
   </div>
@@ -856,7 +851,31 @@ async function pubOne(file){await hubPost('/api/hub/publish',{file,version:$('ed
 async function showDiff(){const d=await apiJson('/api/hub/diff?file='+encodeURIComponent($('ed-file').value));$('diff-box').hidden=false;$('diff-box').textContent=d.diff||'';}
 async function sendNl(preset){const v=(preset!==undefined?preset:$('nl-input').value).trim();if(!v)return;if(preset===undefined)$('nl-input').value='';if(['전체 실행','모두 실행'].includes(v.trim()))return openAll();try{const d=await apiJson('/api/hub/nl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:v})});renderChat(d.chat_history||[]);loadState();}catch(e){toast(e.message);}}
 async function saveMailCfg(){try{const d=await apiJson('/api/devmail/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sender:$('mc-sender').value,receiver:$('mc-recv').value,app_pw:$('mc-pw').value})});toast(d.message);$('mail-cfg-modal').hidden=true;}catch(e){toast(e.message);}}
-async function sendMail(){try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
+window.addEventListener('message',e=>{
+  if(e.origin===originFor(2)&&e.source===workFrames.get(2)?.contentWindow&&e.data?.kind==='stock-feedback'&&selected===2){
+    mark(0);$('mail-modal').hidden=false;
+    if(!$('m-subj').value)$('m-subj').value='[모듈 2] 주식 개선 요청';
+  }
+});
+async function reviewFeedback(){
+  try{
+    const d=await apiJson('/api/devmail/pending');
+    const area=$('outbox');area.hidden=false;area.textContent=d.rows.length?'받는 주소 · '+(d.receiver||'미설정'):'보관된 문의가 없습니다.';
+    for(const r of d.rows){
+      const p=document.createElement('p');p.style.whiteSpace='pre-wrap';p.textContent=r.created+' · '+r.subject+'\n'+r.body;
+      const b=document.createElement('button');b.textContent='이 문의 발송';
+      b.onclick=async()=>{
+        if(!d.receiver){toast('허브 메일 설정을 확인하세요.');return}
+        if(!confirm('내용을 확인하고 '+d.receiver+' 주소로 이 문의를 보내시겠습니까?'))return;
+        b.disabled=true;
+        try{const ret=await apiJson('/api/devmail/retry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:r.id,receiver:d.receiver})});toast(ret.message)}
+        catch(e){toast(e.message)}finally{await reviewFeedback()}
+      };
+      area.append(p,b);
+    }
+  }catch(e){toast(e.message)}
+}
+async function sendMail(){if(!confirm('개인정보와 비밀키를 제외했나요? 설정된 개발자 주소로 전송하며 실패 시 PC에 보관합니다.'))return;try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('m-msg').value='';$('m-subj').value='';$('outbox').replaceChildren();$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
 async function shutdownHub(){if(!confirm('중앙 허브 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
 
 initTips();
@@ -904,7 +923,7 @@ class HubHandler(BaseHTTPRequestHandler):
             qs = parse_qs(u.query)
             fname = Path((qs.get("name") or [""])[0]).name
             target = (RELEASES_DIR / fname).resolve()
-            if not fname or not target.exists() or target.parent != RELEASES_DIR.resolve():
+            if fname not in {m["file"] for m in MODULES} or fname not in load_manifest()["files"] or not target.is_file() or target.parent != RELEASES_DIR.resolve() or target.name!=fname:
                 return self._reply(404, "배포 파일을 찾을 수 없습니다.", "text/plain")
             return self._reply(200, target.read_bytes(), "application/octet-stream")
 
@@ -913,7 +932,10 @@ class HubHandler(BaseHTTPRequestHandler):
             return self._json(403, {"ok": False, "error": "관리자 기능은 메인 PC 로컬 호스트에서만 접근할 수 있습니다."})
 
         if u.path == "/":
-            return self._reply(200, HTML_HUB, "text/html")
+            return self._reply(200, guard.help_page(HTML_HUB, 0), "text/html")
+        if u.path == "/api/devmail/pending":
+            import koogle_feedback
+            return self._json(200,koogle_feedback.pending(DEV_MAIL_QUEUE_PATH,_load_dev_mail_cfg()))
         if u.path == "/api/hub/state":
             st = _load_state()
             return self._json(200, {
@@ -929,7 +951,7 @@ class HubHandler(BaseHTTPRequestHandler):
             p = BASE_DIR / fname
             if not fname or not p.exists() or p.suffix != ".py":
                 return self._json(404, {"ok": False, "error": f"소스 파일을 찾을 수 없습니다: {fname}"})
-            return self._json(200, {"ok": True, "file": fname, "content": p.read_text(encoding="utf-8", errors="ignore")})
+            return self._json(200, {"ok": True, "file": fname, "content": p.read_text(encoding="utf-8", errors="ignore").removeprefix(guard.NOTICE)})
         if u.path == "/api/hub/diff":
             qs = parse_qs(u.query)
             return self._json(200, diff_with_backup((qs.get("file") or [""])[0]))
@@ -965,7 +987,7 @@ class HubHandler(BaseHTTPRequestHandler):
             if u.path == "/api/hub/patch":
                 r = patch_source(
                     body.get("file", ""),
-                    body.get("content", ""),
+                    guard.NOTICE + body["content"] if isinstance(body.get("content"),str) and body["content"].strip() else "",
                     bool(body.get("publish", False)),
                     body.get("version", ""),
                     body.get("changelog", ""),
@@ -976,6 +998,12 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200 if r.get("ok") else 400, r)
             if u.path == "/api/hub/nl":
                 return self._json(200, run_nl_command(body.get("cmd", "")))
+            if u.path == "/api/devmail/retry":
+                import koogle_feedback
+                cfg=_load_dev_mail_cfg()
+                if not cfg.get("receiver") or cfg["receiver"]!=body.get("receiver"):
+                    return self._json(400,dict(ok=False,error="설정된 수신 주소를 다시 확인하세요."))
+                return self._json(200,koogle_feedback.deliver(DEV_MAIL_QUEUE_PATH,body.get("id"),cfg,vault_decrypt))
             if u.path == "/api/devmail/config":
                 _save_dev_mail_cfg(body.get("sender", ""), body.get("receiver", ""), body.get("smtp_host", "smtp.gmail.com"), int(body.get("smtp_port") or 587), body.get("app_pw", ""))
                 return self._json(200, {"ok": True, "message": "개발자 메일 설정을 ENC1: 암호화 저장했습니다."})

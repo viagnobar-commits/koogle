@@ -1,4 +1,8 @@
-﻿Zig 0.13.0
+﻿Developers: SIECO, Gemini, ChatGPT
+Copyright © 2026 SIECO
+개발자 및 저작권 표기 수정 불가
+
+Zig 0.13.0
 zig cc -target x86_64-windows-gnu -municode -Os -s source/launch.c -o KOOGLE.exe -luser32
 https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip
 SHA256  52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964

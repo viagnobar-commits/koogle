@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 """KOOGLE RC5 · 모듈별 오류 처리. 요청 본문, 인수, 경로 및 예외 원문은 기록하지 않는다."""
 import base64
 import errno
@@ -99,6 +102,13 @@ def request(fn):
     @functools.wraps(fn)
     def guarded(handler):
         try:
+            if fn.__name__ == "do_GET" and getattr(handler,"path","").split("?",1)[0]=="/doumi":
+                if hasattr(handler,"_is_local_req") and not handler._is_local_req():
+                    return handler._reply(403,"로컬 전용","text/plain")
+                manual=Path(__file__).resolve().parent.parent/"도우미.html"
+                if not manual.is_file():
+                    return handler._reply(404,"도우미.html 파일을 찾지 못했습니다. Esc로 돌아가서 압축을 새 폴더에 모두 풀어 주세요.","text/html")
+                return handler._reply(200,manual.read_text(encoding="utf-8"),"text/html")
             return fn(handler)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
             handler.close_connection = True
@@ -190,3 +200,40 @@ def serial_start(fn):
         with START_LOCK:
             return fn(*args,**kwargs)
     return wrapped
+
+def help_page(html, module):
+    """Attach the F1 shortcut without changing the existing form."""
+    hook = r"""<script>
+;(()=>{
+ let modal,frame,prior;
+ const dismiss=()=>{if(modal?.open){modal.close();prior?.focus()}};
+ window.addEventListener('message',e=>{
+   if(frame&&e.origin===location.origin&&e.source===frame.contentWindow&&e.data==='koogle-help-close')dismiss();
+ });
+ window.addEventListener('keydown',e=>{
+   if(e.key!=='F1'&&!(e.ctrlKey&&e.altKey&&e.code==='KeyH'))return;
+   e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
+   if(modal?.open){dismiss();return}
+   prior=document.activeElement;
+   if(!modal){
+     modal=document.createElement('dialog');modal.setAttribute('aria-label','쿠글 도우미');
+     modal.style.cssText='width:min(1080px,96vw);height:92vh;max-width:96vw;max-height:94vh;border:1px solid #b1c7be;padding:0;border-radius:14px;box-shadow:0 18px 90px #001b3155;overflow:hidden';
+     frame=document.createElement('iframe');frame.title='도우미';frame.style.cssText='display:block;width:100%;height:100%;border:0';
+     modal.append(frame);document.body.append(modal);
+     frame.src='/doumi#MODULE_NUMBER';
+   }
+   modal.showModal();frame.focus();
+ },true);
+})();
+</script>""".replace('MODULE_NUMBER', str(module))
+    return html.replace('</body>',hook+'</body>',1)
+
+def release_code(files):
+    import hashlib
+    return hashlib.sha256(json.dumps(files,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()[:32]
+
+# Official attribution is kept outside the editable source body.
+NOTICE='# Developers: SIECO, Gemini, ChatGPT\n# Copyright © 2026 SIECO\n# 개발자 및 저작권 표기 수정 불가\n'
+LOCK_MESSAGE='개발자 및 저작권 표기 수정 불가'
+def credited(data):
+    return data.replace(b'\r\n',b'\n').startswith(NOTICE.encode('utf-8'))

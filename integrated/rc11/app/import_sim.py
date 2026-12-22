@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 """RC10의 모의 DB를 비어 있는 새 폴더로만 복사한다."""
 from pathlib import Path
 import os, sqlite3, tempfile, shutil, sys

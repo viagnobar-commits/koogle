@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 import unittest, tempfile,sqlite3,json,threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

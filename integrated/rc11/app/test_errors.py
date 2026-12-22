@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 """RC5 오류 재현. 모든 쓰기는 임시 폴더에서 수행한다."""
 import errno, io, json, sqlite3, tempfile, unittest, contextlib
 from email.message import Message

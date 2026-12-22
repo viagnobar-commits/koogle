@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 # Copyright (c) 2026 SIECO
 # SPDX-License-Identifier: MPL-2.0

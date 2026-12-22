@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 4 · AI 음악 & 100% 무료 가수 보컬 스튜디오 (koogle_m4_music.py, 기본 포트 8794)
@@ -1019,19 +1022,8 @@ def run_nl_command(cmd: str) -> dict:
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    msg_txt = (message or "").strip()
-    if not msg_txt:
-        return {"ok": False, "error": "문의 내용을 입력해 주세요."}
-    item = {"subject": subject, "message": msg_txt, "module": f"koogle_m4_music v{MUSIC_VERSION}", "created_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(item)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-50:])
-    return {"ok": True, "queued": True, "message": "개발자 문의가 대기 큐에 안전 저장되었습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,4,subject,message)
 
 
 def check_update_once(server_url: str) -> dict:
@@ -1064,6 +1056,7 @@ def rollback_latest_backup() -> dict:
     lg = BACKUP_DIR / "koogle_m4_music_latest_good.py"
     if not lg.exists():
         return {"ok": False, "error": "복구할 직전 정상 백업본이 없습니다."}
+    if not guard.credited(lg.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     shutil.copy2(lg, BASE_DIR / "koogle_m4_music.py")
     return {"ok": True, "message": "직전 정상 백업본으로 복구했습니다."}
 
@@ -1386,7 +1379,7 @@ class MusicHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         if u.path == "/":
-            return self._reply(200, HTML_MUSIC, "text/html")
+            return self._reply(200, guard.help_page(HTML_MUSIC, 4), "text/html")
         if u.path == "/api/music/state":
             with MUSIC_LOCK:
                 st = _load_state()

@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 1 · 통합 포털 (k19.py, 기본 포트 8791)
@@ -749,36 +752,8 @@ def _save_dev_mail_cfg(sender: str, receiver: str, smtp_host: str, smtp_port: in
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    cfg = _load_dev_mail_cfg()
-    payload = {
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "subject": subject.strip() or "[KOOGLE M1] 문의",
-        "body": f"[모듈] KOOGLE 모듈 1 (통합 포털 k19)\n[OS] {sys.platform}\n\n{message.strip()}",
-    }
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if cfg.get("sender") and cfg.get("receiver") and pw:
-        try:
-            em = EmailMessage()
-            em["Subject"] = payload["subject"]
-            em["From"] = cfg["sender"]
-            em["To"] = cfg["receiver"]
-            em.set_content(payload["body"])
-            with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-                s.starttls()
-                s.login(cfg["sender"], pw)
-                s.send_message(em)
-            return {"ok": True, "message": "개발자 알림 메일을 즉시 발송했습니다."}
-        except Exception:
-            pass
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(payload)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-50:])
-    return {"ok": True, "queued": True, "message": "오프라인/미설정 상태이므로 메일을 대기 큐에 안전 저장했습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,1,subject,message,_load_dev_mail_cfg,vault_decrypt)
 
 
 def _cleanup_old_binaries() -> None:
@@ -824,6 +799,7 @@ def apply_update_and_restart() -> dict:
     if not st_p.exists():
         return {"ok": False, "error": "대기 중인 업데이트 파일이 없습니다."}
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    if not guard.credited(st_p.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     target = Path(__file__).resolve() if "__file__" in globals() else BASE_DIR / "k19.py"
     if target.exists():
         shutil.copy2(target, BACKUP_DIR / f"k19_{int(time.time())}.py.bak")
@@ -834,6 +810,20 @@ def apply_update_and_restart() -> dict:
 # ==============================================================================
 # [8] HTML / CSS / JS 통합 포털 대시보드 (전체 풍선 도움말 #koogle-tip 포함)
 # ==============================================================================
+HTML_LOCATION = r"""<!doctype html><html lang="ko"><meta charset="utf-8"><title>쿠글 위치 확인</title>
+<body style="font:15px 'Malgun Gothic',sans-serif;padding:12px;color:#173e36">
+<h3>현재 위치 날씨</h3><p id="note">위치 권한을 허용해 주세요. 대략적인 좌표만 쿠글 날씨에 전달합니다.</p>
+<button onclick="window.close()">닫기</button>
+<script>
+function finish(data){
+  if(window.opener)window.opener.postMessage({kind:'koogle-location',...data},location.origin);
+  document.getElementById('note').textContent='위치 확인을 마쳤습니다. 창을 닫아 주세요.';
+  window.close();
+}
+if(!window.opener||top!==window||!navigator.geolocation)finish({error:true});
+else navigator.geolocation.getCurrentPosition(p=>finish({lat:+p.coords.latitude.toFixed(2),lon:+p.coords.longitude.toFixed(2)}),()=>finish({error:true}),{timeout:12000,maximumAge:60000});
+</script></body></html>"""
+
 HTML_PORTAL = r"""<!doctype html>
 <html lang="ko">
 <head>
@@ -881,11 +871,37 @@ button.ghost{background:#f8fafc}
 #koogle-tip{position:fixed;z-index:9999;pointer-events:none;max-width:300px;background:#0f172a;color:#f8fafc;font-size:12px;line-height:1.45;padding:7px 11px;border-radius:8px;box-shadow:0 8px 22px rgba(0,0,0,.3);opacity:0;transition:opacity .12s ease}
 #koogle-tip.show{opacity:1}
 [hidden]{display:none!important}
+#wx-clock{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#wx-open{background:#173e36;color:#ecfdf5;border-color:#42836c;font-size:13px;max-width:min(260px,85vw);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#wx-box{color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(420px,94vw);box-shadow:0 14px 60px #0f172a33}
+#wx-box::backdrop{background:#0f172a55}
+#wx-box small,#wx-box .sub{color:#475569;font-size:12px}
+#wx-box #wx-data{white-space:pre-line;line-height:1.9}
+#wx-city{flex:1;min-width:130px}
+#wx-list:not(:empty){margin-top:10px}
+#wx-title{font-size:17px}
 </style>
 </head>
 <body>
 <header>
   <div class="brand" title="KOOGLE 모듈 1 · 통합검색·FTS5 고속색인·공개URL 수집·5슬롯 논리연산 포털">🌐 KOOGLE 모듈 1 <small>통합 포털 (k19 · :8791)</small></div>
+  <div class="row" id="wx-strip">
+    <time id="wx-clock" title="이 컴퓨터의 날짜와 시간"></time>
+    <button type="button" id="wx-open" aria-haspopup="dialog" aria-controls="wx-box">날씨 · 지역 선택</button>
+  </div>
+  <dialog id="wx-box" aria-labelledby="wx-title">
+    <div class="row" style="justify-content:space-between"><strong id="wx-title">지역 날씨</strong><button id="wx-close" type="button">닫기</button></div>
+    <p id="wx-info" role="status">현재 위치를 사용하거나 도시를 선택하세요.</p>
+    <form id="wx-form" class="row">
+      <input id="wx-city" type="search" placeholder="도시명 · 예) 서울, 부산" aria-label="도시명" required maxlength="60" minlength="2" autocomplete="off">
+      <button class="primary">검색</button>
+    </form>
+    <div id="wx-list" class="row"></div>
+    <p class="sub">검색한 도시명 또는 소수점 둘째 자리로 반올림한 좌표가 Open-Meteo로 전송됩니다. 위치는 모듈 1 페이지를 닫거나 새로 고치면 초기화됩니다.</p>
+    <div class="row"><button type="button" class="green" id="wx-locate">현재 위치 사용</button><button id="wx-refresh" type="button" disabled>새로고침</button><button id="wx-reset" type="button">초기화</button></div>
+    <p id="wx-data"></p>
+    <small>10분 간격 갱신 · <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · GeoNames</small>
+  </dialog>
   <div class="row">
     <span id="upd-status" class="tag">독립 실행 모드</span>
     <button type="button" class="ghost" onclick="$('keys-modal').hidden=false" title="Brave·Google CSE API 키를 ENC1 인증 암호화로 저장합니다.">🔑 API 키 설정</button>
@@ -1238,9 +1254,114 @@ async function saveKeys(){
   const d=await apiJson('/api/portal/keys',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brave:$('k-brave').value,google_key:$('k-gkey').value,google_cx:$('k-gcx').value})});
   toast(d.message); $('keys-modal').hidden=true;
 }
-async function sendMail(){const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}
+async function sendMail(){if(!confirm('개인정보와 비밀키를 제외했나요? 설정된 개발자 주소로 전송하며 실패 시 PC에 보관합니다.'))return;const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}
 async function applyUpdate(){const d=await apiJson('/api/updater/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(d.message);}
 async function shutdownServer(){if(!confirm('모듈 1(k19) 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
+
+;(()=>{
+  const el=id=>document.getElementById('wx-'+id);
+  function clock(d=new Date()){
+    const h=d.getHours(),pad=x=>String(x).padStart(2,'0');
+    el('clock').textContent=d.getFullYear()+'년 '+(d.getMonth()+1)+'월 '+d.getDate()+'일 '+'일월화수목금토'[d.getDay()]+'요일  '+(h<12?'오전 ':'오후 ')+(h%12||12)+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  }
+  clock();setInterval(clock,1000);document.addEventListener('visibilitychange',()=>clock());
+  const box=el('box'), info=t=>el('info').textContent=t;
+  let point=null, seq=0, popup=null, busy=false;
+  el('open').onclick=()=>box.showModal();
+  el('close').onclick=()=>box.close();
+  function cancel(){
+    ++seq;busy=false;
+    if(popup&&!popup.closed)popup.close();
+    popup=null;el('list').replaceChildren();
+    return seq;
+  }
+  el('reset').onclick=()=>{
+    cancel();point=null;el('city').value='';el('data').textContent='';
+    el('open').textContent='날씨 · 지역 선택';el('refresh').disabled=true;
+    info('지역과 자동 갱신을 초기화했습니다.');
+  };
+  async function request(url,params){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+    try{
+      const res=await fetch(url+'?'+new URLSearchParams(params),{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'});
+      if(!res.ok)throw Error();
+      return await res.json();
+    }finally{clearTimeout(timer)}
+  }
+  function sky(c){
+    if(!Number.isInteger(c))return '날씨';
+    if(c===0)return '맑음';
+    if(c<=2)return '구름 조금';
+    if(c===3)return '흐림';
+    if(c<=48)return '안개';
+    if(c<=57)return '이슬비';
+    if(c<=67)return '비';
+    if(c<=77||c===85||c===86)return '눈';
+    if(c<=82)return '소나기';
+    return c>=95?'뇌우':'날씨';
+  }
+  const unit=(n,u)=>Number.isFinite(n)?n+u:'—';
+  async function update(){
+    if(!point||busy)return;
+    const id=seq,p=point;busy=true;info(p.label+' 날씨를 조회하고 있습니다.');
+    try{
+      const {current:c,daily:d}=await request('https://api.open-meteo.com/v1/forecast',{
+        latitude:p.lat,longitude:p.lon,timezone:'auto',forecast_days:1,wind_speed_unit:'ms',
+        current:'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m',
+        daily:'temperature_2m_min,temperature_2m_max,precipitation_probability_max'});
+      if(id!==seq)return;
+      if(!Number.isFinite(c?.temperature_2m)||!c.time)throw Error();
+      const label=p.label+' · '+sky(c.weather_code)+' '+unit(c.temperature_2m,'°C');
+      el('open').textContent=label;info(label);
+      const [date,time]=c.time.split('T'),[h,m]=time.split(':');
+      el('data').textContent='체감 '+unit(c.apparent_temperature,'°C')+' · 습도 '+unit(c.relative_humidity_2m,'%')+' · 바람 '+unit(c.wind_speed_10m,'m/s')+
+        '\n오늘 최저 '+unit(d?.temperature_2m_min?.[0],'°C')+' · 최고 '+unit(d?.temperature_2m_max?.[0],'°C')+' · 최대 강수확률 '+unit(d?.precipitation_probability_max?.[0],'%')+
+        '\n지역 기준 '+date+' '+(+h<12?'오전 ':'오후 ')+(+h%12||12)+':'+m;
+    }catch{
+      if(id!==seq)return;
+      el('open').textContent=p.label+' · 날씨 조회 실패';el('data').textContent='';
+      info('날씨를 받지 못했습니다. 연결을 확인하고 새로고침을 눌러 주세요.');
+    }finally{if(id===seq)busy=false}
+  }
+  function choose(label,lat,lon){
+    if(!Number.isFinite(lat)||Math.abs(lat)>90||!Number.isFinite(lon)||Math.abs(lon)>180){info('좌표를 확인할 수 없습니다. 도시명을 검색하세요.');return}
+    cancel();point={label,lat:lat.toFixed(2),lon:lon.toFixed(2)};
+    el('refresh').disabled=false;el('open').textContent=label+' · 조회 중';el('data').textContent='';update();
+  }
+  el('form').onsubmit=async e=>{
+    e.preventDefault();const name=el('city').value.trim();
+    if(name.length<2){info('도시명을 두 글자 이상 입력하세요.');return}
+    const id=cancel();info('도시를 찾고 있습니다.');
+    try{
+      const data=await request('https://geocoding-api.open-meteo.com/v1/search',{name,language:'ko',count:5});
+      if(id!==seq)return;
+      info(data.results?.length?'해당 지역을 선택하세요.':'검색 결과가 없습니다. 다른 도시명을 입력하세요.');
+      for(const r of data.results||[]){
+        const b=document.createElement('button');b.type='button';
+        b.textContent=[...new Set([r.name,r.admin1,r.country].filter(Boolean))].join(' · ');
+        b.onclick=()=>choose(r.name,r.latitude,r.longitude);el('list').append(b);
+      }
+    }catch{if(id===seq)info('도시 검색에 실패했습니다. 인터넷 연결을 확인하세요.')}
+  };
+  const denied=()=>info('위치를 확인할 수 없습니다. 도시명으로 검색해 주세요.');
+  el('locate').onclick=()=>{
+    const id=cancel();info('위치 사용을 허용해 주세요. 권한 없이 도시 검색도 가능합니다.');
+    if(window===top){
+      if(!navigator.geolocation)return denied();
+      navigator.geolocation.getCurrentPosition(p=>{if(id===seq)choose('현재 위치',p.coords.latitude,p.coords.longitude)},()=>{if(id===seq)denied()},{timeout:12000,maximumAge:60000});
+    }else{
+      popup=window.open('/weather-location','_blank','popup,width=410,height=260');
+      if(!popup)return info('위치 확인 창이 차단됐습니다. 도시명으로 검색해 주세요.');
+      setTimeout(()=>{if(seq===id&&popup){cancel();denied()}},30000);
+    }
+  };
+  window.addEventListener('message',e=>{
+    if(!popup||e.source!==popup||e.origin!==location.origin||e.data?.kind!=='koogle-location')return;
+    if(e.data.error){cancel();denied()}else choose('현재 위치',e.data.lat,e.data.lon);
+  });
+  el('refresh').onclick=update;
+  setInterval(()=>{if(point&&!popup&&!el('list').children.length)update()},600000);
+})();
 
 initTips();
 loadState();
@@ -1278,7 +1399,9 @@ class PortalHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         if u.path == "/":
-            return self._reply(200, HTML_PORTAL, "text/html")
+            return self._reply(200, guard.help_page(HTML_PORTAL, 1), "text/html")
+        if u.path == "/weather-location":
+            return self._reply(200, HTML_LOCATION, "text/html")
         if u.path == "/api/portal/state":
             st = _load_state()
             local_h = "127." + "0.0.1"

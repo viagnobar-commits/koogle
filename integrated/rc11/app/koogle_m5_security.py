@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 5 · 보안·백신 통합 엔진 (koogle_m5_security.py, 기본 포트 8795)
@@ -1224,36 +1227,8 @@ def _save_dev_mail_cfg(sender: str, receiver: str, smtp_host: str, smtp_port: in
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
-    cfg = _load_dev_mail_cfg()
-    payload = {
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "subject": subject.strip() or "[KOOGLE M5] 문의",
-        "body": f"[모듈] KOOGLE 모듈 5 (보안·백신 통합 엔진 · v{SECURITY_VERSION})\n[OS] {sys.platform}\n\n{message.strip()}",
-    }
-    pw = vault_decrypt(cfg.get("app_pw", ""))
-    if cfg.get("sender") and cfg.get("receiver") and pw:
-        try:
-            em = EmailMessage()
-            em["Subject"] = payload["subject"]
-            em["From"] = cfg["sender"]
-            em["To"] = cfg["receiver"]
-            em.set_content(payload["body"])
-            with smtplib.SMTP(cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)), timeout=8) as s:
-                s.starttls()
-                s.login(cfg["sender"], pw)
-                s.send_message(em)
-            return {"ok": True, "queued": False, "message": "✅ 개발자에게 메일을 발송했습니다."}
-        except Exception as e:
-            payload["error"] = str(e)
-    q = []
-    if DEV_MAIL_QUEUE_PATH.exists():
-        try:
-            q = json.loads(DEV_MAIL_QUEUE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            q = []
-    q.append(payload)
-    _atomic_write_json(DEV_MAIL_QUEUE_PATH, q[-30:])
-    return {"ok": True, "queued": True, "message": "📨 대기 큐에 저장했습니다."}
+    import koogle_feedback
+    return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,5,subject,message,_load_dev_mail_cfg,vault_decrypt)
 
 
 def _cleanup_old_binaries() -> None:
@@ -1340,6 +1315,7 @@ def apply_update_and_restart() -> dict:
     if not stg.exists():
         return {"ok": False, "error": "스테이징 파일이 없습니다."}
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    if not guard.credited(stg.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     shutil.copy2(cur, BACKUP_DIR / f"{cur.stem}_{time.strftime('%Y%m%d_%H%M%S')}{cur.suffix}")
     shutil.copy2(cur, BACKUP_DIR / f"{cur.stem}_latest_good{cur.suffix}")
     old_path = cur.with_name(cur.name + ".old")
@@ -1375,6 +1351,7 @@ def rollback_latest_backup() -> dict:
     pre = scan_file(lg)
     if pre.get("verdict") == "DANGER":
         return {"ok": False, "error": f"백업 파일({lg.name})에서 위험 패턴이 감지되어 복구를 중단했습니다."}
+    if not guard.credited(lg.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
     shutil.copy2(lg, cur)
     return {"ok": True, "message": f"⏪ 백업({lg.name})으로 복구 완료! 재실행 시 반영됩니다."}
 
@@ -1766,7 +1743,7 @@ async function rollbackBackup(){
   try{const d=await apiJson('/api/updater/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(d.message);}catch(e){toast(e.message);}
 }
 
-async function sendMail(){try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
+async function sendMail(){if(!confirm('개인정보와 비밀키를 제외했나요? 설정된 개발자 주소로 전송하며 실패 시 PC에 보관합니다.'))return;try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:$('m-subj').value,message:$('m-msg').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
 async function applyUpdate(){try{const d=await apiJson('/api/updater/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(d.message);}catch(e){toast(e.message);}}
 async function shutdownServer(){if(!confirm('모듈 5 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
 
@@ -1817,7 +1794,7 @@ class SecurityHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         if u.path == "/":
-            return self._reply(200, HTML_SEC, "text/html")
+            return self._reply(200, guard.help_page(HTML_SEC, 5), "text/html")
         if u.path == "/api/sec/state":
             st = _load_state()
             rdata = load_rules()

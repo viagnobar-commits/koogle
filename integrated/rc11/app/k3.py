@@ -1,3 +1,6 @@
+# Developers: SIECO, Gemini, ChatGPT
+# Copyright © 2026 SIECO
+# 개발자 및 저작권 표기 수정 불가
 # -*- coding: utf-8 -*-
 """
 KOOGLE 모듈 2 · 주식투자 및 100종목 퀀트 자동매매 시스템 (k3.py, 기본 포트 8792)
@@ -1761,6 +1764,13 @@ async function sendNl(preset){
 }
 async function shutdownServer(){if(!confirm('모듈 2(k3) 서버를 종료할까요?'))return;try{await apiJson('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch{}toast('서버를 종료했습니다.');}
 
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&e.shiftKey&&e.code==='KeyM'){
+    e.preventDefault();
+    if(parent===window)toast('중앙 허브의 개발자 문의를 이용하세요.');
+    else parent.postMessage({kind:'stock-feedback'},'http://127.0.0.1:8790');
+  }
+});
 window.addEventListener('message',e=>{
   if(parent===window||e.source!==parent||!document.referrer||e.origin!==new URL(document.referrer).origin)return;
   if(!['127.0.0.1','localhost'].includes(new URL(e.origin).hostname))return;
@@ -1934,9 +1944,9 @@ class StockHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         if u.path == "/":
-            return self._reply(200, HTML_STOCK, "text/html")
+            return self._reply(200, guard.help_page(HTML_STOCK, 2), "text/html")
         if u.path == "/holdings":
-            return self._reply(200, HTML_TRENDS, "text/html")
+            return self._reply(200, guard.help_page(HTML_TRENDS, 2), "text/html")
         if u.path == "/api/stock/trends":
             return self._json(200,holding_trends())
         if u.path == "/api/stock/indices":
