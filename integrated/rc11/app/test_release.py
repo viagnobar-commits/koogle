@@ -40,6 +40,49 @@ class Release(unittest.TestCase):
         result=c.check_updates_once(self.url)
         self.assertTrue(result['ok'] and result['update_ready'],result)
 
+    def test_music_natural_language_settings(self):
+        root=self.client
+        with patch.object(music,"STATE_PATH",root/"music.json"), patch.object(music,"OUT_MUSIC_DIR",root/"music_out"), patch.object(music,"generate_and_save_song") as generate:
+            self.assertTrue(music.run_nl_command("트로트 여성 110 BPM 8마디 설정")["ok"])
+            st=music._load_state()
+            self.assertEqual((st["bpm"],st["bars"],st["singer_preset"]),(110,8,"trot_queen"))
+            self.assertTrue(music.run_nl_command("코러스 0% 설정")["ok"])
+            self.assertEqual(music._load_state()["vocal_chorus"],0)
+            self.assertIn("설정을 찾지 못했습니다",music.run_nl_command("모르는말")["reply"])
+            generate.assert_not_called()
+
+    def test_music_question_and_lyrics_do_not_generate(self):
+        root=self.client
+        with patch.object(music,"STATE_PATH",root/"music.json"),patch.object(music,"generate_and_save_song") as gen:
+            for query in ("작곡하지 마","작곡할 수 있니?","가사: 우리 노래를 불러줘"):
+                self.assertTrue(music.run_nl_command(query)["ok"])
+            self.assertEqual(music._load_state()["lyrics"],"우리 노래를 불러줘")
+            self.assertTrue(music.run_nl_command("EQ OFF")["ok"])
+            self.assertFalse(music._load_state()["vocal_eq"])
+            gen.assert_not_called()
+
+    def test_music_zero_chorus_and_resample(self):
+        import array,io,wave
+        root=self.client
+        # A preset with built-in harmony must also obey 0% chorus.
+        note=dict(start=0,dur=0.15,pitch=60,vowel="아",vel=100,is_chorus=True)
+        preset=music.SINGER_PRESETS["choir_harmony"]
+        a,b=music._render_vocal_pure_python([note],1200,8000,preset,0)
+        self.assertEqual(a,b)
+        c,d=music._render_vocal_pure_python([note],1200,8000,preset,1)
+        self.assertNotEqual(c,d)
+        def pcm(rate):
+            buf=io.BytesIO()
+            with wave.open(buf,"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(rate)
+                w.writeframes(array.array("h",[1000]*rate).tobytes())
+            return buf.getvalue()
+        mr=root/"mr.wav";mr.write_bytes(pcm(8000))
+        mixed=root/"mixed.wav"
+        music.mix_mr_and_vocal_wav(mr,pcm(16000),mixed,offset_ms=100,chorus_amt=0)
+        with wave.open(str(mixed),"rb") as w:
+            self.assertEqual((w.getframerate(),w.getnchannels(),w.getnframes()),(8000,2,8800))
+
     def test_locked_credits(self):
         valid=h.guard.NOTICE+'revision=4'
         changed=valid.replace('Gemini','Other')

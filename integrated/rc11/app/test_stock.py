@@ -27,6 +27,30 @@ class TestStock(unittest.TestCase):
     def buy(self,n=10):
         self.assertTrue(k.buy_stock("005930",custom_qty=n)["ok"])
 
+    def test_broker_guide_is_read_only(self):
+        self.buy()
+        before = self.metric()
+        with patch.object(k, "_explicit_order") as order, patch.object(k, "_call_gemini_advisor") as ai:
+            for query in k._BROKER_GUIDE_COMMANDS:
+                result = k.run_nl_command(query)
+                self.assertTrue(result["ok"])
+                self.assertIn("모의투자 전용", result["reply"])
+                self.assertIn("토스증권", result["reply"])
+                self.assertEqual(before, self.metric())
+            order.assert_not_called()
+            ai.assert_not_called()
+
+    def test_kis_check_does_not_claim_remote_connection(self):
+        cfg=k._load_cfg()
+        cfg.update(kis_app_key=k.vault_encrypt("dummy-key"),kis_app_secret=k.vault_encrypt("dummy-secret"),kis_account=k.vault_encrypt("12345678-01"))
+        k._save_cfg(cfg)
+        with patch("urllib.request.urlopen",side_effect=AssertionError("network forbidden")):
+            r=k.check_kis_connection()
+        self.assertTrue(r["ok"])
+        self.assertIn("원격" if "원격" in r["message"] else "실제 증권사",r["message"])
+        self.assertIn("검증되지 않았습니다",r["message"])
+        self.assertNotIn("12345678",r["message"])
+
     def test_sell_sequence(self):
         self.buy(400)
         for pct,qty in [(15,340),(30,238),(50,119),(100,0)]:

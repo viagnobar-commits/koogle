@@ -289,7 +289,7 @@ def fts_search(query: str, limit: int = 12) -> list[dict]:
             """
             SELECT d.title, d.url, d.updated_at,
                    snippet(docs_fts, 1, '[', ']', '...', 18) AS snip,
-                   bm25(docs_fts) AS rank
+                   bm25(docs_fts, 2.5, 1.2) AS rank
             FROM docs_fts
             JOIN docs d ON d.id = docs_fts.rowid
             WHERE docs_fts MATCH ?
@@ -341,10 +341,20 @@ def _is_safe_public_url(url_str: str) -> tuple[bool, str]:
     if u.username or u.password:
         return False, "인증 정보(@)가 포함된 URL은 차단됩니다."
     try:
-        for info in socket.getaddrinfo(host, None):
+        # Drive k19-v2의 추가 IP 범위 점검 아이디어를 RC11 검사에 통합.
+        # DNS가 실패하거나 응답이 비어 있으면 허용하지 않는다.
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        if not infos:
+            return False, "도메인 DNS 응답이 없습니다."
+        for info in infos:
             ip_obj = ipaddress.ip_address(info[4][0].split("%")[0])
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
-                return False, f"내부 네트워크 IP({ip_obj}) 접근은 차단됩니다."
+            mapped = getattr(ip_obj, "ipv4_mapped", None)
+            if mapped is not None:
+                ip_obj = mapped
+            if (not ip_obj.is_global or ip_obj.is_multicast or
+                    ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or
+                    ip_obj.is_reserved or ip_obj.is_unspecified):
+                return False, f"비공개 또는 특수 네트워크 IP({ip_obj}) 접근은 차단됩니다."
     except socket.gaierror:
         return False, f"도메인 DNS를 확인할 수 없습니다: {host}"
     except Exception as e:
@@ -354,6 +364,8 @@ def _is_safe_public_url(url_str: str) -> tuple[bool, str]:
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """리디렉션 대상 URL도 공개 IP인지 매 단계 검증합니다."""
+    max_redirections = 5
+    max_repeats = 2
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         abs_url = urljoin(req.full_url, newurl)

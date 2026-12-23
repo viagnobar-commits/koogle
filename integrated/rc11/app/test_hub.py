@@ -43,6 +43,25 @@ class Integrated(unittest.TestCase):
             hub.start_module('m1')
             self.assertEqual(launch.call_args.kwargs['env']['KOOGLE_NO_BROWSER'],'1')
 
+    def test_portal_rejects_special_ip_ranges(self):
+        for address in ("127.0.0.1","10.0.0.1","100.64.0.1","169.254.169.254",
+                        "224.0.0.1","0.0.0.0","::1","::ffff:127.0.0.1","ff02::1"):
+            with patch.object(k19.socket,"getaddrinfo",return_value=[(None,None,None,None,(address,0))]):
+                self.assertFalse(k19._is_safe_public_url("https://example.invalid")[0],address)
+        with patch.object(k19.socket,"getaddrinfo",return_value=[]):
+            self.assertFalse(k19._is_safe_public_url("https://example.invalid")[0])
+        with patch.object(k19.socket,"getaddrinfo",return_value=[(None,None,None,None,("8.8.8.8",0))]):
+            self.assertTrue(k19._is_safe_public_url("https://example.invalid")[0])
+
+    def test_portal_title_weighted_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(k19,"FTS_DB_PATH",Path(tmp)/"fts.sqlite3"):
+            k19.init_fts_db()
+            k19.fts_upsert("title","테스트 키워드","","일반 정보")
+            k19.fts_upsert("body","일반 정보","","테스트 키워드")
+            result=k19.fts_search("키워드")
+            self.assertEqual(len(result),2)
+            self.assertEqual(result[0]["title"],"테스트 키워드")
+
     def test_portal(self):
         self.assertIn('jumpModule(2,',k19.HTML_PORTAL)
         self.assertIn('jumpModule(5,',k19.HTML_PORTAL)
