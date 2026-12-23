@@ -677,7 +677,7 @@ KIS_LIMITER = KisRateLimiter()
 
 
 def check_kis_connection() -> dict:
-    """KIS API 키·계좌번호(8+2자리)·24시간 토큰 캐시 상태를 점검합니다."""
+    """KIS API 저장 값과 계좌번호 형식만 로컬에서 확인합니다."""
     cfg = _load_cfg()
     app_key = vault_decrypt(cfg.get("kis_app_key", ""))
     app_sec = vault_decrypt(cfg.get("kis_app_secret", ""))
@@ -687,18 +687,10 @@ def check_kis_connection() -> dict:
     digits = re.sub(r"[^0-9]", "", acc)
     if len(digits) != 10:
         return {"ok": False, "error": f"계좌번호는 숫자 10자리(8자리+2자리, 예: 12345678-01)여야 합니다. (현재 {len(digits)}자리)"}
-    cano, prdt = digits[:8], digits[8:]
-    tr_prefix = "VTTC(모의)" if cfg.get("mode", "sim") == "sim" else "TTTC(실전)"
-    cached_ok = False
-    if KIS_TOKEN_PATH.exists():
-        try:
-            td = json.loads(KIS_TOKEN_PATH.read_text(encoding="utf-8"))
-            cached_ok = float(td.get("expires_at", 0)) > time.time()
-        except Exception:
-            pass
+    # 저장된 값의 형식만 검사한다. 원격 인증·잔고·주문은 수행하지 않는다.
     return {
         "ok": True,
-        "message": f"KIS 설정 정상 · 계좌 {cano}-{prdt} · 주문코드 {tr_prefix} · 토큰캐시 {'유효(24h)' if cached_ok else '신규발급대기'} · 초당제한({'1건/s' if cfg.get('mode')=='sim' else '18건/s'})",
+        "message": "KIS 로컬 설정 형식 확인 완료 · 계좌 및 키 저장 확인 · 실제 증권사 인증/연결/주문은 검증되지 않았습니다.",
     }
 
 
@@ -1221,12 +1213,30 @@ def _explicit_order(raw):
     return "[모의 주문] "+(r["message"] if r["ok"] else r["error"])
 
 
+# RC11 통합: 첨부 v2026.7의 증권사 선택 안내를 읽기 전용으로 반영.
+_BROKER_GUIDE_COMMANDS = frozenset((
+    "증권사 비교", "증권사 도우미", "증권사 안내", "KIS 안내", "한국투자증권 안내",
+    "토스증권 안내", "토스증권 전환", "토스증권 선택", "토스증권 연결",
+))
+_BROKER_GUIDE = (
+    "[증권사 연결 안내 · 모의투자 전용]\n"
+    "한국투자증권(KIS): 기존 API 설정과 로컬 형식 점검 메뉴를 유지합니다. 상단 KIS·토스 실주문에서만 원격 인증 및 현금 지정가 주문을 전송합니다. 체결은 증권사에서 확인하세요.\n"
+    "토스증권: 실주문 창에서 Client ID, Secret, 계좌번호를 입력하세요. 실제 체결은 증권사 앱에서 확인하세요.\n"
+    "현재 쿠글의 체결·잔액·보유 종목은 로컬 모의투자 기록입니다. 실제 계좌와 동일하지 않습니다. "
+    "이 안내는 주문이나 계좌 설정을 변경하지 않습니다."
+)
+
+
 def run_nl_command(cmd: str) -> dict:
     """대화형 자연어 실행 창 입력을 해석해 직접 매수·매도, 데이터+인터넷 조언, 자동매매 제어를 실행합니다."""
     raw = (cmd or "").strip()
     if not raw:
         return {"ok": False, "reply": "명령이나 질문을 입력해 주세요."}
     _append_chat("user", raw)
+
+    if raw in _BROKER_GUIDE_COMMANDS:
+        hist = _append_chat("bot", _BROKER_GUIDE)
+        return {"ok": True, "reply": _BROKER_GUIDE, "chat_history": hist}
 
     order=_explicit_order(raw)
     if order is not None:
@@ -1341,15 +1351,33 @@ th{background:#f8fafc;color:#334155;position:sticky;top:0}
 <header>
   <div class="brand" title="KOOGLE 모듈 2 · 100종목 추적·일일결산·4단계 익절·-3.5% 손절 시스템">📈 KOOGLE 모듈 2 <small>주식투자 100종목 퀀트 (k3 · :8792)</small></div>
   <div class="row">
-    <select id="trade-mode" onchange="changeMode()" title="모의투자와 실제투자(KIS API 이중 잠금 필요)를 전환합니다.">
+    <select id="trade-mode" onchange="changeMode()" title="자동·대화형 주문은 모의투자 전용입니다.">
       <option value="sim">🧪 모의투자 (최대 5종목)</option>
-      <option value="real">🔐 실제투자 (이중잠금)</option>
+      <option value="real" disabled>실주문은 별도 버튼 이용</option>
     </select>
     <button type="button" class="ghost" onclick="$('kis-modal').hidden=false" title="한국투자증권(KIS) API 키와 계좌번호를 ENC1 암호화 저장합니다.">🔑 KIS API 설정</button>
     <label class="tip-toggle" title="화면 전체 버튼과 입력칸의 풍선 도움말을 켜거나 끕니다."><input id="tip-enabled" type="checkbox" checked /> 풍선도움말</label>
     <button type="button" class="danger" onclick="shutdownServer()" title="모듈 2(k3) 서버를 안전하게 종료합니다.">서버 종료</button>
   </div>
+<button type="button" class="danger" onclick="document.getElementById('realTicket').showModal()">KIS·토스 실주문</button>
 </header>
+<dialog id="realTicket" style="max-width:380px;border:2px solid #922;border-radius:14px">
+<h3 style="color:#911">국내주식 실주문</h3>
+<p>실계좌에 전송됩니다. 화면의 잔고와 시세는 모의용입니다. 증권사 앱에서 종목과 호가를 확인하세요.</p>
+<select id="realBroker" onchange="document.getElementById('tossFields').hidden=this.value!=='toss'">
+<option value="">증권사 선택</option><option value="kis">한국투자증권 (저장된 KIS 설정)</option><option value="toss">토스증권</option></select>
+<div id="tossFields" hidden><p>토스 Open API · 파일 저장 안 함</p>
+<input id="tId" autocomplete="off" placeholder="Client ID">
+<input type="password" id="tSecret" autocomplete="off" placeholder="Client Secret">
+<input id="tAccount" autocomplete="off" placeholder="토스증권 종합매매 계좌번호"></div>
+<select id="realSide"><option value="buy">현금 매수</option><option value="sell">보유 주식 매도</option></select>
+<p>종목코드 <input id="realCode" maxlength="6" inputmode="numeric"></p>
+<p>수량(주) <input id="realQty" inputmode="numeric"></p>
+<p>지정가(원) <input id="realPrice" inputmode="numeric"></p>
+<button class="danger" onclick="sendTicket(false)">윈도우에서 최종 확인</button>
+<button onclick="sendTicket(true)">미확인 주문 잠금 해제</button>
+<button onclick="this.closest('dialog').close()">닫기</button>
+<p id="realStatus" role="status"></p></dialog>
 
 <div class="wrap">
   <div class="kpi-grid">
@@ -1471,7 +1499,7 @@ th{background:#f8fafc;color:#334155;position:sticky;top:0}
         </div>
         <div id="chat-feed" class="chat-feed"></div>
         <div class="row" style="margin-top:8px">
-          <input id="nl-input" type="text" style="flex:1" placeholder="예: 일일 결산 실행 / 분기별 갱신 / 매수 삼성전자 / 데이터 상태" onkeydown="if(event.key==='Enter')sendNl()" title="자연어 명령을 입력하세요." />
+          <input id="nl-input" type="text" style="flex:1" placeholder="예: 일일 결산 실행 / 삼성전자 조언 / 증권사 비교" onkeydown="if(event.key==='Enter')sendNl()" title="자연어 명령을 입력하세요." />
           <button type="button" class="primary" onclick="sendNl()" title="자연어 명령을 실행합니다.">전송</button>
         </div>
       </div>
@@ -1490,10 +1518,10 @@ th{background:#f8fafc;color:#334155;position:sticky;top:0}
       <input id="kis-sec" type="password" placeholder="KIS App Secret" />
       <input id="kis-acc" type="text" placeholder="계좌번호 (예: 12345678-01)" />
       <input id="gem-key" type="password" placeholder="Gemini API 키 (선택 · 대화형 AI 조언 강화용)" />
-      <label class="row"><input id="real-unlock" type="checkbox" /> <span>실제투자 이중 잠금 해제 (체크 + 실제투자 선택 시에만 실주문 허용)</span></label>
+      <label class="row"><input id="real-unlock" type="checkbox" disabled /> <span>저장 후 상단 KIS·토스 실주문 사용 · 자동 실주문 없음</span></label>
       <div class="row">
         <button type="button" class="primary" onclick="saveKis()">ENC1 암호화 저장</button>
-        <button type="button" class="ghost" onclick="checkKisNow()">🔍 KIS 토큰/연결 점검</button>
+        <button type="button" class="ghost" onclick="checkKisNow()">🔍 KIS 로컬 설정 점검</button>
       </div>
     </div>
   </div>
@@ -1787,7 +1815,25 @@ loadState().then(()=>{
   if(p){$('q-filter').value=p;renderUniverse();}
 });
 </script>
-</body>
+<script>async function externalRequest(data){
+ const r=await fetch('/api/stock/live',{method:'POST',headers:{'Content-Type':'application/json','X-Koogle':'manual'},body:JSON.stringify(data)});
+ return await r.json();
+}
+$('realTicket').addEventListener('close',()=>{for(const n of ['tId','tSecret','tAccount','realQty','realCode','realPrice','realBroker'])$(n).value='';$('tossFields').hidden=true});
+async function sendTicket(review){
+ const box=$('realTicket'), status=$('realStatus');
+ box.querySelectorAll('button,input,select').forEach(e=>e.disabled=true);
+ status.textContent='윈도우 확인창 및 증권사 응답 대기 중';
+ try{
+ const broker=$('realBroker').value;
+ if(!review&&!broker){status.textContent='증권사를 선택하세요.';return}
+ const auth=broker==='toss'&&!review?{tid:$('tId').value,tsecret:$('tSecret').value,taccount:$('tAccount').value}:{};
+ const r=await externalRequest({...auth,broker,action:review?'review':'order',side:$('realSide').value,code:$('realCode').value,qty:$('realQty').value,price:$('realPrice').value});
+ status.textContent=r.message||r.error;
+ }catch{status.textContent='결과 미확인. 재전송하지 말고 KIS 앱을 확인하세요.'}
+ finally{$('realQty').value='';box.querySelectorAll('button,input,select').forEach(e=>e.disabled=false)}
+}
+</script></body>
 </html>
 """
 
@@ -1995,6 +2041,16 @@ class StockHandler(BaseHTTPRequestHandler):
                 return self._json(403, {"ok": False, "error": "로컬 호스트에서만 접근할 수 있습니다."})
             body = guard.body(self,1_000_000)
 
+            if u.path == "/api/stock/live":
+                import koogle_external as ext
+                if not ext.local(self):
+                    return self._json(403, ext.fail("로컬 화면에서만 요청하세요."))
+                def credentials():
+                    if body.get("broker")=="toss":
+                        return [body.get(k,"").strip() for k in ("tid","tsecret","taccount")]
+                    cfg=_load_cfg()
+                    return [vault_decrypt(cfg.get("kis_"+k,"")).strip() for k in ("app_key","app_secret","account")]
+                return self._json(200, ext.live(body,credentials,BASE_DIR))
             if u.path == "/api/shutdown":
                 self._json(200, {"ok": True, "message": "모듈 2(k3) 서버를 종료합니다."})
                 if SERVER_REF["server"]:
@@ -2038,7 +2094,7 @@ class StockHandler(BaseHTTPRequestHandler):
                 m = (body.get("mode") or "sim").strip()
                 cfg = _load_cfg()
                 if m != "sim":
-                    return self._json(400, {"ok": False, "error": "KIS API 키 설정 및 이중 잠금 해제가 필요합니다."})
+                    return self._json(400, {"ok": False, "error": "자동 실주문은 지원하지 않습니다. 상단 수동 실주문을 사용하세요. 모의투자만 가능합니다."})
                 cfg["mode"] = m
                 _save_cfg(cfg)
                 return self._json(200, {"ok": True, "message": f"{'실제투자' if m == 'real' else '모의투자'} 모드로 전환되었습니다."})
@@ -2052,7 +2108,7 @@ class StockHandler(BaseHTTPRequestHandler):
                     cfg["kis_account"] = vault_encrypt(body["account"].strip())
                 if (body.get("gemini") or "").strip():
                     cfg["gemini_api_key"] = vault_encrypt(body["gemini"].strip())
-                cfg["real_unlock"] = bool(body.get("real_unlock"))
+                cfg["real_unlock"] = False
                 _save_cfg(cfg)
                 return self._json(200, {"ok": True, "message": "KIS API 정보를 ENC1 암호화 저장했습니다."})
             if u.path == "/api/stock/nl":

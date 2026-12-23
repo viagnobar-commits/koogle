@@ -343,6 +343,8 @@ def load_manifest() -> dict:
 
 def publish_to_releases(fname: str, version: str = "", changelog: str = "") -> dict:
     safe = Path(fname or "").name
+    if not safe or safe != fname or "\\" in safe:
+        return {"ok": False, "error": "경로 없이 모듈 파일명만 입력하세요."}
     src = BASE_DIR / safe
     if safe not in {m["file"] for m in MODULES} or not src.is_file() or src.is_symlink():
         return {"ok": False, "error": f"배포할 파일이 없습니다: {safe}"}
@@ -387,6 +389,8 @@ def publish_to_releases(fname: str, version: str = "", changelog: str = "") -> d
 
 def patch_source(fname: str, content: str, publish: bool = False, version: str = "", changelog: str = "") -> dict:
     safe = Path(fname or "").name
+    if not safe or safe != fname or "\\" in safe:
+        return {"ok": False, "error": "경로 없이 모듈 파일명만 입력하세요."}
     target = BASE_DIR / safe
     if not guard.credited(content.encode()) or not content.removeprefix(guard.NOTICE).strip():return dict(ok=False,error=guard.LOCK_MESSAGE)
     if safe not in {m["file"] for m in MODULES} or target.is_symlink() or not content.strip():
@@ -419,6 +423,8 @@ def patch_source(fname: str, content: str, publish: bool = False, version: str =
 
 def diff_with_backup(fname: str) -> dict:
     safe = Path(fname or "").name
+    if not safe or safe != fname or "\\" in safe:
+        return {"ok": False, "error": "경로 없이 모듈 파일명만 입력하세요."}
     cur = BASE_DIR / safe
     bak = BACKUP_DIR / f"{Path(safe).stem}_latest_good{Path(safe).suffix}"
     if not cur.exists():
@@ -807,6 +813,14 @@ labels.forEach((name,n)=>{
   b.onclick=()=>activate(n);tabs.push(b);$('work-tabs').appendChild(b);
 });
 mark(0);
+window.addEventListener('message',async e=>{
+  if(e.origin!==originFor(4)||e.source!==workFrames.get(4)?.contentWindow||e.data?.kind!=='music-restart')return;
+  try{
+    await apiJson('/api/hub/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'m4'})});
+    discard(4);
+    await activate(4);
+  }catch(err){toast(err.message);}
+});
 window.addEventListener('message',async e=>{
   if(e.origin!==originFor(3)||e.source!==workFrames.get(3)?.contentWindow||e.data?.kind!=='open-holdings'||selected!==3)return;
   let ok=false;

@@ -29,12 +29,13 @@ int wmain(int argc, wchar_t **argv) {
     int utility=argc>1;
     if(utility){
         if(!wcscmp(argv[1],L"--check")) args=L"app\\koogle_main.py --check";
-        else if(!wcscmp(argv[1],L"--tests")) args=L"-m unittest -v test_errors test_stock test_hub test_release";
+        else if(!wcscmp(argv[1],L"--tests")) args=L"-m unittest -v test_errors test_stock test_hub test_release test_external";
         else if(!wcscmp(argv[1],L"--backup")) args=L"app\\koogle_main.py --backup";
         else return 2;
     }
-    SetConsoleTitleW(L"KOOGLE RC11");
+    SetConsoleTitleW(L"KOOGLE RC11 R6");
     SetConsoleOutputCP(CP_UTF8);
+    if (GetFileAttributesW(L"app\\koogle_external.py")==INVALID_FILE_ATTRIBUTES) return fail(L"KOOGLE R6 API 파일 누락",2);
     if (GetFileAttributesW(L"app\\koogle_main.py")==INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(L"app\\koogle_errors.py")==INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(L"runtime\\python314._pth")==INVALID_FILE_ATTRIBUTES)

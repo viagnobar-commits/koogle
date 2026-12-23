@@ -1,0 +1,19 @@
+KOOGLE RC11 R6 TEST | 2026-12-23 | SIECO | MPL 2.0
+실행 방법
+기존 버전을 종료하고 이전 주문의 결과를 먼저 증권사에서 확인하세요. 새 폴더에 전체 압축을 풀고 KOOGLE.exe를 실행합니다. 기존 R5 폴더나 데이터에 덮어쓰지 마세요.
+
+모듈 2 · 국내 주식 수동 지정가
+상단 KIS·토스 실주문을 열고 증권사를 선택하세요. 모의 잔고와 시세를 실제 보유량이나 주문가능금액으로 사용하지 마세요.
+토스증권은 Open API Client ID, Client Secret과 본인 종합매매 계좌번호를 입력합니다. 인증과 계좌 조회 후 일치하는 계좌가 하나일 때만 진행합니다. 창을 닫으면 입력칸을 비웁니다. 인증 캐시는 프로그램 종료 시 사라집니다.
+한국투자증권은 기존 KIS API 설정에 본인 실전 키와 계좌를 저장한 뒤 선택합니다. 키와 설정이 포함된 설치 폴더를 공유하지 마세요.
+6자리 종목코드, 수량, 지정가를 입력하고 윈도우 확인창의 증권사와 계좌, 종목, 금액을 대조하세요. 예를 누르면 실제 주문이 전송됩니다. 자동·자연어 거래는 모의 전용입니다.
+주문 접수는 체결이 아닙니다. 체결·잔고·정정·취소는 해당 증권사 앱에서 확인하세요. 응답 불명 시 다른 설치본으로 재주문하지 마세요. 같은 설치 폴더에서 두 증권사 주문을 모두 잠급니다. 앱 확인을 마친 뒤에만 미확인 주문 잠금을 해제하세요. 수동 해제는 취소가 아닙니다. 정상 접수 뒤 재입력하면 새 주문이 됩니다.
+
+모듈 4 · 무료 로컬 작곡 및 Google Lyria 4 유료 API 유지
+유료 생성 시 Google에 가사와 작곡 설정이 전송됩니다. 결과는 app/koogle_music_out에 저장됩니다.
+
+점검 결과
+Linux에서 파이썬 모듈 문법, 주식·음악 JS 문법, 단위·통합 테스트 76개 통과. 외부 응답과 확인창은 모의 처리했습니다. Windows 실제 실행, 증권사 실계좌 통신, 유료 음악 생성은 미검증입니다.
+토스 규격 https://openapi.tossinvest.com/openapi-docs/latest/openapi.json
+한국투자증권 https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_cash/order_cash.py
+음악 https://ai.google.dev/gemini-api/docs/music-generation

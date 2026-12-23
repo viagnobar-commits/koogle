@@ -65,7 +65,7 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 
-MUSIC_VERSION = "2026.4"
+MUSIC_VERSION = "2026.5.2"
 DEFAULT_PORT = 8794
 MAX_SONG_SEC = 240.0  # 최대 4분(240초) 상한
 
@@ -284,7 +284,7 @@ def _section_map(bars: int) -> list[tuple[str, int]]:
 
 
 def parse_music_prompt(prompt_text: str) -> dict:
-    raw = (prompt_text or "").strip()
+    raw = re.sub(r"\s+", " ", (prompt_text or "").strip())
     low = raw.lower()
     genre = "한국 가요 (K-Pop·발라드)"
     for g in GENRE_PRESETS:
@@ -320,9 +320,9 @@ def parse_music_prompt(prompt_text: str) -> dict:
     m_bars = re.search(r"(\d{1,3})\s*마디", raw)
     if m_bars:
         bars = max(4, min(160, int(m_bars.group(1))))
-    elif "4분" in raw:
+    elif re.search(r"4\s*분",raw):
         bars = calc_bars_for_duration(bpm, 238.0)
-    elif "3분" in raw:
+    elif re.search(r"3\s*분",raw):
         bars = calc_bars_for_duration(bpm, 212.0)
 
     mood = preset["mood"]
@@ -518,7 +518,7 @@ def _render_vocal_pure_python(vocal_notes: list[dict], total_samples: int, sr: i
     scoop = sp["scoop"]
     bright = sp["bright"]
     breath_base = sp["breath"]
-    harmony_on = sp["harmony"] or vocal_chorus > 0.05
+    harmony_on = vocal_chorus > 0
 
     prev_freq = None
     for idx, vn in enumerate(vocal_notes):
@@ -591,7 +591,7 @@ def _render_vocal_pure_python(vocal_notes: list[dict], total_samples: int, sr: i
                 harm_phase += (cur_f * 1.2599) * tbl_sz / sr
                 if harm_phase >= tbl_sz:
                     harm_phase %= tbl_sz
-                hv = (sin_tbl[int(harm_phase) & 1023] * 0.7 + sin_tbl[int(harm_phase * 2) & 1023] * 0.3) * env * amp * 0.19
+                hv = (sin_tbl[int(harm_phase) & 1023] * 0.7 + sin_tbl[int(harm_phase * 2) & 1023] * 0.3) * env * amp * 0.19 * min(1.0, max(0.0, vocal_chorus))
                 vl[pos] += hv * 0.75
                 vr[pos] += hv * 1.10
 
@@ -692,8 +692,8 @@ def _render_song_numpy(song: dict, include_vocal: bool, vocal_chorus: float) -> 
             vl[s0:s1] += sig_v
             vr[s0:s1] += sig_v
 
-            if (sp["harmony"] or vocal_chorus > 0.05) and vn.get("is_chorus"):
-                h_sig = (np.sin(phase * 1.2599) * 0.7 + np.sin(phase * 2.5198) * 0.3) * att * rel * amp * 0.52
+            if vocal_chorus > 0 and vn.get("is_chorus"):
+                h_sig = (np.sin(phase * 1.2599) * 0.7 + np.sin(phase * 2.5198) * 0.3) * att * rel * amp * 0.52 * min(1.0, max(0.0, vocal_chorus))
                 vl[s0:s1] += h_sig * 0.78
                 vr[s0:s1] += h_sig * 1.12
 
@@ -803,29 +803,45 @@ def render_song_midi(song: dict, out_path: Path) -> Path:
     return out_path
 
 
-def mix_mr_and_vocal_wav(mr_path: Path, vocal_bytes: bytes, out_path: Path, mr_vol: float = 0.85, vocal_vol: float = 1.0, offset_ms: int = 0, chorus_amt: float = 0.35) -> Path:
-    tmp_v = OUT_MUSIC_DIR / f"_tmp_vocal_{uuid.uuid4().hex[:6]}.wav"
-    tmp_v.write_bytes(vocal_bytes)
-    try:
-        with wave.open(str(mr_path), "rb") as mw:
-            mr_sr = mw.getframerate()
-            mr_ch = mw.getnchannels()
-            mr_pcm = array.array("h")
-            mr_pcm.frombytes(mw.readframes(mw.getnframes()))
-        with wave.open(str(tmp_v), "rb") as vw:
-            v_ch = vw.getnchannels()
-            v_pcm = array.array("h")
-            v_pcm.frombytes(vw.readframes(vw.getnframes()))
-    finally:
-        if tmp_v.exists():
-            tmp_v.unlink()
-    n_frames = max(len(mr_pcm) // mr_ch, len(v_pcm) // v_ch)
+def mix_mr_and_vocal_wav(mr_path: Path, vocal_bytes: bytes, out_path: Path, mr_vol: float = 0.85, vocal_vol: float = 1.0, offset_ms: int = 0, chorus_amt: float = 0.35, clear_eq: bool = False) -> Path:
+    import io
+    def read_pcm(source):
+        with wave.open(source, "rb") as wav:
+            rate, channels, frames = wav.getframerate(), wav.getnchannels(), wav.getnframes()
+            if wav.getsampwidth()!=2 or channels not in (1,2) or not 8000<=rate<=96000:
+                raise ValueError("16비트 PCM WAV(모노 또는 스테레오)가 필요합니다.")
+            if frames > rate * (MAX_SONG_SEC + 4):
+                raise ValueError("보컬 또는 반주가 4분 제한을 초과합니다.")
+            pcm=array.array("h")
+            pcm.frombytes(wav.readframes(frames))
+            if len(pcm)!=frames*channels:
+                raise ValueError("WAV 파일이 완전하지 않습니다.")
+            return rate,channels,pcm
+    mr_sr,mr_ch,mr_pcm=read_pcm(str(mr_path))
+    v_sr,v_ch,v_pcm=read_pcm(io.BytesIO(vocal_bytes))
+    if v_sr!=mr_sr:
+        # 선형 보간으로 샘플레이트 변환; 보컬 재생 시간 및 피치 유지.
+        frames=len(v_pcm)//v_ch
+        converted=array.array("h")
+        for i in range(round(frames*mr_sr/v_sr)):
+            pos=i*v_sr/mr_sr
+            a=min(frames-1,int(pos)); b=min(frames-1,a+1)
+            frac=pos-a
+            for ch in range(v_ch):
+                converted.append(round(v_pcm[a*v_ch+ch]*(1-frac)+v_pcm[b*v_ch+ch]*frac))
+        v_pcm=converted
+    offset_ms=max(-1000,min(1000,int(offset_ms)))
+    chorus_amt=max(0.0,min(1.0,float(chorus_amt)))
+    if clear_eq:
+        for j in range(len(v_pcm)-1,v_ch-1,-1):
+            v_pcm[j]=max(-32767,min(32767,v_pcm[j]+int(0.25*(v_pcm[j]-v_pcm[j-v_ch]))))
     shift = int((offset_ms / 1000.0) * mr_sr)
+    n_frames = max(len(mr_pcm) // mr_ch, len(v_pcm) // v_ch + shift)
     out = array.array("h", [0]) * (n_frames * 2)
     d1 = int(0.018 * mr_sr)
     for i in range(n_frames):
         ml = mr_pcm[i * mr_ch] if (i * mr_ch) < len(mr_pcm) else 0
-        mr_s = mr_pcm[i * mr_ch + (1 if mr_ch > 1 else 0)] if (i * mr_ch + 1) < len(mr_pcm) else ml
+        mr_s = mr_pcm[i * mr_ch + (1 if mr_ch > 1 else 0)] if (i * mr_ch + (1 if mr_ch > 1 else 0)) < len(mr_pcm) else ml
         vi = i - shift
         vl = v_pcm[vi * v_ch] if 0 <= vi < (len(v_pcm) // v_ch) else 0
         vr = v_pcm[vi * v_ch + (1 if v_ch > 1 else 0)] if 0 <= vi < (len(v_pcm) // v_ch) else vl
@@ -890,6 +906,11 @@ def _append_chat(role: str, text: str) -> None:
         _save_state(st)
 
 
+def normalize_lyrics(text: str) -> str:
+    lines = [re.sub(r"[ \t]+", " ", line.strip()) for line in text.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
+
+
 def generate_and_save_song(
     prompt: str = "",
     genre: str = "",
@@ -916,8 +937,10 @@ def generate_and_save_song(
             br = int(bars)
         sp = singer_preset or st.get("singer_preset") or GENRE_PRESETS.get(g, {}).get("singer", "kpop_female")
         lyr = (lyrics if lyrics is not None and lyrics.strip() else st.get("lyrics") or DEFAULT_SAMPLE_LYRICS)
-        chorus_amt = float(st.get("vocal_chorus") or 35) / 100.0
+        chorus_amt = float(st.get("vocal_chorus",35)) / 100.0
 
+    prompt = re.sub(r"\s+", " ", (prompt or "").strip())
+    lyr = normalize_lyrics(lyr)
     song = compose_song(prompt=prompt, genre=g, mood=m, bpm=b, key_name=k, bars=br, singer_preset=sp, lyrics=lyr)
     OUT_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
     stem = f"koogle_song_{song['id']}"
@@ -988,37 +1011,265 @@ def generate_and_save_song(
     }
 
 
+def _apply_nl_settings_to_state(raw: str) -> tuple[dict, list[str]]:
+    """자연어 명령에서 장르·분위기·BPM·조성·마디·가수·코러스·싱크·가사 변경 사항을 추출해 상태에 반영합니다."""
+    command, sep, lyric = raw.partition("가사:")
+    if sep:raw=command.strip()
+    low = raw.lower()
+    changes: list[str] = []
+    with MUSIC_LOCK:
+        st = _load_state()
+        # 1) 장르 감지
+        for g in GENRE_PRESETS:
+            if g.lower() in low or g.split("(")[0].strip().lower() in low:
+                st["genre"] = g
+                changes.append(f"장르→{g}")
+                break
+        else:
+            if any(k in raw for k in ["트로트", "성인가요", "트롯", "꺾기"]) or "trot" in low:
+                st["genre"] = "트로트 (Trot·성인가요)"
+                changes.append(f"장르→{st['genre']}")
+            elif "시티팝" in raw or "city" in low:
+                st["genre"] = "시티팝 (City Pop)"
+                changes.append(f"장르→{st['genre']}")
+            elif "r&b" in low or "알앤비" in raw or "소울" in raw:
+                st["genre"] = "R&B 소울"
+                changes.append(f"장르→{st['genre']}")
+            elif "로파이" in raw or "lofi" in low or "lo-fi" in low:
+                st["genre"] = "Lo-Fi Chill"
+                changes.append(f"장르→{st['genre']}")
+            elif "재즈" in raw or "jazz" in low:
+                st["genre"] = "Jazz Café"
+                changes.append(f"장르→{st['genre']}")
+            elif "어쿠스틱" in raw or "힐링" in raw:
+                st["genre"] = "Acoustic Healing"
+                changes.append(f"장르→{st['genre']}")
+            elif "시네마" in raw or "웅장" in raw:
+                st["genre"] = "Cinematic Ambient"
+                changes.append(f"장르→{st['genre']}")
+            elif "신스" in raw or "synth" in low:
+                st["genre"] = "Synth Pop"
+                changes.append(f"장르→{st['genre']}")
+            elif "클래식" in raw or "피아노" in raw:
+                st["genre"] = "Classical Piano"
+                changes.append(f"장르→{st['genre']}")
+            elif "가요" in raw or "발라드" in raw or "케이팝" in raw or "k-pop" in low:
+                st["genre"] = "한국 가요 (K-Pop·발라드)"
+                changes.append(f"장르→{st['genre']}")
+
+        # 2) 분위기 감지
+        for m in ["신나는·경쾌한", "감성적·서정적", "흥겹고 구수한", "차분하고 몽환적인", "레트로·청량한", "웅장하고 서사적인"]:
+            if any(w in raw for w in m.split("·")):
+                st["mood"] = m
+                changes.append(f"분위기→{m}")
+                break
+
+        # 3) BPM(템포) 감지 (직접 지정 또는 + / - 증감)
+        m_bpm = re.search(r"(\d{2,3})\s*(?:bpm|템포)", low) or re.search(r"(?:템포|bpm)\s*(\d{2,3})", low)
+        if m_bpm:
+            new_bpm = max(55, min(170, int(m_bpm.group(1))))
+            st["bpm"] = new_bpm
+            changes.append(f"템포→{new_bpm} BPM")
+        elif any(k in raw for k in ["빠르게", "템포 올", "bpm 올", "신나게"]):
+            st["bpm"] = max(55, min(170, int(st.get("bpm", 92)) + 12))
+            changes.append(f"템포→{st['bpm']} BPM")
+        elif any(k in raw for k in ["느리게", "천천히", "템포 내", "bpm 내", "잔잔하게"]):
+            st["bpm"] = max(55, min(170, int(st.get("bpm", 92)) - 12))
+            changes.append(f"템포→{st['bpm']} BPM")
+
+        # 4) 조성(Key) 감지
+        for kname in ["C Major", "G Major", "F Major", "Bb Major", "Eb Major", "A Minor", "D Minor", "C Minor"]:
+            if kname.lower() in low:
+                st["key"] = kname
+                changes.append(f"조성→{kname}")
+                break
+
+        # 5) 길이(마디) 감지
+        m_bars = re.search(r"(\d{1,3})\s*마디", raw)
+        if m_bars:
+            nb = max(4, min(160, int(m_bars.group(1))))
+            st["bars"] = nb
+            changes.append(f"길이→{nb}마디")
+        elif re.search(r"4\s*분",raw):
+            st["bars"] = calc_bars_for_duration(int(st.get("bpm", 92)), 238.0)
+            changes.append(f"길이→{st['bars']}마디(약 4분)")
+        elif re.search(r"3\s*분",raw):
+            secs=re.search(r"3\s*분\s*(\d{1,2})\s*초",raw)
+            st["bars"] = calc_bars_for_duration(int(st.get("bpm", 92)),180+min(int(secs[1]),59) if secs else 180)
+            changes.append(f"길이→{st['bars']}마디")
+
+        # 6) 가수 창법(14종) & 상단 보컬 모드 감지
+        singer_kw = [
+            ("trot_queen", ["트로트 여왕","여왕 꺾기","여가수 트로트","여성 트로트","트로트 여가수","트로트 여성","트로트 여자"]),
+            ("choir_harmony", ["합창","하모니"]),
+            ("trot_king", ["트로트","트롯","꺾기","성인가요","trot"]),
+            ("ballad_diva", ["파워 발라드","디바"]),
+            ("citypop_breeze", ["시티팝","시티 팝","city pop"]),
+            ("rnb_soul", ["r&b","소울","알앤비"]),
+            ("acoustic_folk", ["포크","어쿠스틱"]),
+            ("indie_dream", ["인디"]),
+            ("jazz_crooner", ["재즈","크루너","jazz"]),
+            ("synth_vocaloid", ["보코더","신스","보컬로이드"]),
+            ("rock_power", ["로큰롤","록 보컬","록 파워","락 보컬","샤우팅","rock"]),
+            ("child_bright", ["청아","맑은 보컬"]),
+            ("kpop_female", ["여가수","소프라노","여성","여자"]),
+            ("kpop_male", ["남가수","테너","남성","남자"]),
+        ]
+        if any(w in raw for w in ("여성","여가수","여자")) and any(w in raw for w in ("트롯","트로트","꺾기")):
+            singer_kw.insert(0,("trot_queen",["트롯","트로트","꺾기"]))
+        for sk, kws in singer_kw:
+            if any(w in low or w in raw for w in kws):
+                st["singer_preset"] = sk
+                changes.append(f"가수→{SINGER_PRESETS[sk]['label']}")
+                if sk in ("trot_king", "trot_queen"):
+                    st["vocal_mode"] = "trot_vocal"
+                elif sk == "choir_harmony":
+                    st["vocal_mode"] = "choir_vocal"
+                elif sk == "kpop_female":
+                    st["vocal_mode"] = "kpop_vocal"
+                else:
+                    st["vocal_mode"] = "free_studio"
+                break
+
+        # 7) 코러스(%) / 싱크(ms) / 선명 EQ 감지
+        m_ch = re.search(r"코러스\s*(\d{1,3})", raw)
+        if m_ch:
+            st["vocal_chorus"] = max(0, min(100, int(m_ch.group(1))))
+            changes.append(f"코러스→{st['vocal_chorus']}%")
+        m_off = re.search(r"싱크\s*(-?\d{1,4})", raw)
+        if m_off:
+            st["vocal_offset_ms"] = max(-1000, min(1000, int(m_off.group(1))))
+            changes.append(f"싱크→{st['vocal_offset_ms']}ms")
+        if "eq" in low or "선명" in raw:
+            if any(w in low for w in ["꺼", "해제", "끄기", "off"]):
+                st["vocal_eq"] = False
+                changes.append("선명EQ→OFF")
+            elif any(w in low for w in ["켜", "적용", "사용", "on"]):
+                st["vocal_eq"] = True
+                changes.append("선명EQ→ON")
+
+        # 8) 가사 변경 감지
+        if sep:
+            text=re.sub(r"\s+(?:으로|로)\s*(?:만들어줘|작곡해줘|불러줘|설정해줘|변경해줘)\s*$","",lyric.strip()).strip()
+            if text:
+                st["lyrics"]=text
+                changes.append(f"가사({len(text)}자 반영)")
+        m_lyr = re.search(r"가사(?:를|는|:|\s)+(.{4,})", raw)
+        if m_lyr and any(k in raw for k in ["가사:", "가사 ", "바꿔", "변경", "넣어", "입력"]):
+            lyr_txt = re.sub(r"(?:로|으로)\s*(?:바꿔|변경|설정|만들어|작곡|불러).*$", "", m_lyr.group(1)).strip()
+            if len(lyr_txt) >= 3:
+                st["lyrics"] = lyr_txt
+                changes.append(f"가사({len(lyr_txt)}자 반영)")
+
+        _save_state(st)
+        return st, changes
+
+
 def run_nl_command(cmd: str) -> dict:
     raw = (cmd or "").strip()
     if not raw:
         return {"ok": False, "error": "명령어를 입력해 주세요."}
     _append_chat("user", raw)
+    full_command=raw
+    raw=raw.partition("가사:")[0].strip()
     try:
-        if any(k in raw for k in ["사용법", "도움", "기능", "프리셋"]):
+        # 1) 사용법 / 도움말 / 프리셋 안내
+        if any(k in raw for k in ["사용법", "도움", "명령어", "프리셋", "가이드"]):
+            singers = ", ".join(v["label"] for v in list(SINGER_PRESETS.values()))
             rep = (
-                "🎵 KOOGLE 모듈 4 (0원 무료 · 3분30초~4분 가수 보컬 스튜디오) 안내:\n"
-                "• 구글 유료 API 없이 순수 로컬 포먼트 엔진으로 최대 4분 풀송을 무료로 만듭니다.\n"
-                "• 상단 버튼으로 생성 후 [📥 보컬+반주 WAV], [🎹 반주(MR) WAV], [🎼 MIDI 저장]으로 바로 파일 다운로드하세요.\n"
-                "• 예: '한국 가요 4분 여가수 작곡', '트로트 꺾기 창법으로 한 곡 만들어줘'"
+                f"🎵 KOOGLE 모듈 4 중심 자연어 실행창 안내 (v{MUSIC_VERSION} · 0원 무료):\n"
+                "• [1] 한 곡 바로 작곡: '트로트 꺾기로 4분 한 곡 만들어줘', '감성 가요 여가수 100BPM 작곡'\n"
+                "• [2] 설정만 바꾸기: '템포 116BPM으로 바꿔줘', '가수 남가수로 변경', '코러스 55% 설정'\n"
+                "• [3] 가사 넣고 부르기: '가사: 밤하늘 별빛 아래 우리 노래 불러요 로 만들어줘'\n"
+                "• [4] 상태·다운로드 확인: '현재 상태 요약', '방금 만든 곡 다운로드 안내'\n"
+                f"• 지원 가수 창법(14종): {singers}"
             )
             _append_chat("bot", rep)
             return {"ok": True, "reply": rep}
 
-        parsed = parse_music_prompt(raw)
+        # 2) 현재 상태 / 곡 요약
+        if any(k in raw for k in ["상태", "요약", "현재 설정", "지금 설정", "곡 정보"]):
+            with MUSIC_LOCK:
+                st = _load_state()
+            cur = st.get("current_song") or {}
+            s_lbl = SINGER_PRESETS.get(st.get("singer_preset", "kpop_female"), {}).get("label", st.get("singer_preset", ""))
+            rep = (
+                "📊 현재 모듈 4 스튜디오 상태 요약:\n"
+                f"• 장르/분위기: {st.get('genre')} | {st.get('mood')}\n"
+                f"• 템포/조성/길이: {st.get('bpm')} BPM | {st.get('key')} | {st.get('bars')}마디\n"
+                f"• 가수 창법/코러스: {s_lbl} | 코러스 {st.get('vocal_chorus', 35)}% | 선명EQ {'ON' if st.get('vocal_eq', True) else 'OFF'}\n"
+                f"• 최근 완성곡: {cur.get('title', '없음')} ({cur.get('duration_label', '-')})\n"
+                f"• 저장 파일: 보컬+반주({st.get('last_wav') or '없음'}), MR({st.get('last_mr_wav') or '없음'}), MIDI({st.get('last_mid') or '없음'})"
+            )
+            _append_chat("bot", rep)
+            return {"ok": True, "reply": rep}
+
+        # 3) 다운로드 / 파일 안내
+        if any(k in raw for k in ["다운로드", "파일", "링크"]) and not any(k in raw for k in ["작곡", "만들", "생성", "불러"]):
+            with MUSIC_LOCK:
+                st = _load_state()
+            if not st.get("last_wav"):
+                rep = "📥 아직 생성된 완성곡이 없습니다. 채팅창에 '트로트 4분 한 곡 만들어줘'처럼 입력하시면 보컬+반주 WAV, MR WAV, MIDI를 바로 만들어 드립니다."
+            else:
+                rep = (
+                    "📥 방금 만든 완성곡을 상단 버튼이나 아래 '최근 생성된 완성곡' 목록에서 바로 내려받으실 수 있습니다:\n"
+                    f"• 보컬+반주 완성곡(WAV): {st.get('last_wav')}\n"
+                    f"• 반주 전용 MR(WAV): {st.get('last_mr_wav')}\n"
+                    f"• 4트랙 악보(MIDI): {st.get('last_mid')}"
+                )
+            _append_chat("bot", rep)
+            return {"ok": True, "reply": rep}
+
+        # 4) 자연어 설정 반영 (모든 컨트롤 상태와 동기화)
+        if any(w in raw for w in ("듀엣","오페라","성악")):
+            rep="해당 창법은 지원하지 않습니다. 합창 하모니 또는 다른 보컬을 골라 주세요."
+            _append_chat("bot",rep)
+            return dict(ok=True,reply=rep)
+        # 질문·부정 명령 및 가사 자체는 작곡 요청으로 해석하지 않는다.
+        if "?" in raw or re.search(r"하지\s*마|하지\s*않|하지\s*말|생성\s*안|작곡\s*안", raw):
+            rep="작곡을 실행하지 않았습니다. 설정 또는 작곡을 명확히 요청해 주세요."
+            _append_chat("bot", rep)
+            return dict(ok=True,reply=rep)
+        st_after, changes = _apply_nl_settings_to_state(full_command)
+        wants_song=bool(re.search(r"(?:작곡|생성|만들어|불러|완성)(?:해|줘|주세요|해줘|해 주세요|해줘요|하기|해요)?[.!]?\s*$",raw))
+        if "가사:" in full_command and re.search(r"\s+(?:으로|로)\s*(?:만들어줘|작곡해줘|불러줘)\s*$",full_command):
+            wants_song=True
+        if not wants_song and not changes:
+            rep="설정을 찾지 못했습니다. ‘사용법’ 또는 ‘트로트 여가수 110 BPM 8마디 작곡’처럼 입력하세요."
+            _append_chat("bot",rep)
+            return dict(ok=True,reply=rep)
+        is_setting_only = not wants_song
+        if is_setting_only:
+            rep = (
+                "🎛 요청하신 설정을 모듈 4 스튜디오에 바로 반영했습니다:\n"
+                f"• 변경 내역: {', '.join(changes)}\n"
+                "• 이제 [🎵 한 곡 작곡 (보컬+MR)]을 누르거나 '방금 설정으로 만들어줘'라고 입력하시면 가수가 부르는 완성곡을 생성합니다."
+            )
+            _append_chat("bot", rep)
+            return {"ok": True, "reply": rep, "changes": changes}
+
+        # 5) 한 곡 작곡 + 무료 가수 보컬 생성 (변경된 설정 + 기존 가사/상태 결합)
         res = generate_and_save_song(
-            prompt=raw, genre=parsed["genre"], mood=parsed["mood"],
-            bpm=parsed["bpm"], key_name=parsed["key"], bars=parsed["bars"],
-            singer_preset=parsed["singer"], include_vocal=True,
+            prompt=raw or "가사로 작곡",
+            genre=st_after["genre"],
+            mood=st_after["mood"],
+            bpm=int(st_after["bpm"]),
+            key_name=st_after["key"],
+            bars=int(st_after["bars"]),
+            singer_preset=st_after["singer_preset"],
+            lyrics=st_after.get("lyrics", ""),
+            include_vocal=True,
         )
+        chg_line = f"\n• 반영된 요청: {', '.join(changes)}" if changes else ""
         rep = (
-            f"🎤 {res['message']}\n"
-            f"• 구성: {parsed['genre']} | {parsed['bpm']} BPM | {parsed['key']} | {res['song']['bars']}마디\n"
-            f"• 다운로드 파일: 보컬+반주({res['wav_file']}), MR({res['mr_file']}), MIDI({res['mid_file']})"
+            f"🎤 {res['message']}{chg_line}\n"
+            f"• 곡 구성: {res['song']['genre']} | {res['song']['bpm']} BPM | {res['song']['key']} | {res['song']['bars']}마디 ({res['song']['duration_label']})\n"
+            f"• 다운로드 준비 완료: 보컬+반주({res['wav_file']}), MR({res['mr_file']}), MIDI({res['mid_file']})"
         )
         _append_chat("bot", rep)
         return {**res, "reply": rep}
-    except Exception as e:
-        return {"ok": False, "error": str(e), "reply": f"오류: {e}"}
+    except Exception:
+        raise
 
 
 def send_or_queue_dev_mail(subject: str, message: str) -> dict:
@@ -1026,39 +1277,105 @@ def send_or_queue_dev_mail(subject: str, message: str) -> dict:
     return koogle_feedback.submit(DEV_MAIL_QUEUE_PATH,4,subject,message)
 
 
+# The local hub controls the module's process. Remote releases use module 6.
+_UPDATE_LOCK = threading.RLock()
+_LOCAL = "http://127.0.0.1:8790"
+_FILE = "koogle_m4_music.py"
+_PLAN = None
+
+def _reset_update():
+    global _PLAN
+    _PLAN=None
+    UPDATER_STATE.update(update_ready=False,pending_file="",pending_sha="",pending_ver="")
+
 def check_update_once(server_url: str) -> dict:
-    srv = (server_url or "").strip().rstrip("/")
-    if not srv:
-        return {"ok": False, "error": "중앙 허브 주소를 입력해 주세요."}
-    UPDATER_STATE["server_url"] = srv
-    UPDATER_STATE["last_check"] = time.strftime("%H:%M:%S")
-    try:
-        with urllib.request.urlopen(f"{srv}/api/release/manifest", timeout=4) as r:
-            mf = json.loads(r.read().decode("utf-8"))
-        UPDATER_STATE["online"] = True
-        fname = "koogle_m4_music.exe" if getattr(sys, "frozen", False) else "koogle_m4_music.py"
-        info = (mf.get("files") or {}).get(fname)
-        if not info:
-            UPDATER_STATE["status_msg"] = f"최신 상태 유지 (v{MUSIC_VERSION})"
-            return {"ok": True, "update_ready": False, "message": UPDATER_STATE["status_msg"]}
-        UPDATER_STATE["pending_file"] = fname
-        UPDATER_STATE["pending_sha"] = info.get("sha256", "")
-        UPDATER_STATE["pending_ver"] = info.get("version", "")
-        UPDATER_STATE["update_ready"] = True
-        UPDATER_STATE["status_msg"] = f"업데이트 발견: v{UPDATER_STATE['pending_ver']}"
-        return {"ok": True, "update_ready": True, "message": UPDATER_STATE["status_msg"]}
-    except Exception as e:
-        UPDATER_STATE["online"] = False
-        return {"ok": False, "error": f"중앙 허브 연결 실패: {e}"}
+    global _PLAN
+    import koogle_client_updater as client
+    with _UPDATE_LOCK:
+        _reset_update()
+        srv=(server_url or UPDATER_STATE.get("server_url") or _LOCAL).strip().rstrip("/")
+        if srv not in (_LOCAL,"http://localhost:8790"):
+            return dict(ok=False,error="다른 PC에서 배포한 파일은 모듈 6에서 확인 코드를 대조한 후 적용하세요.")
+        UPDATER_STATE.update(server_url=_LOCAL,last_check=time.strftime("%H:%M:%S"))
+        try:
+            info=client._remote(_LOCAL).get(_FILE)
+            UPDATER_STATE['online']=True
+            current=(BASE_DIR/_FILE).read_bytes()
+            if not info or info.get("sha256")==hashlib.sha256(current).hexdigest():
+                return dict(ok=True,update_ready=False,message="새로 적용할 파일이 없습니다.")
+            version=str(info.get('version',''))
+            if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)*",version):
+                raise ValueError("배포 버전 오류")
+            if not client._is_newer_version(version,client._load_local_versions().get(_FILE,'1.0')):
+                return dict(ok=True,update_ready=False,message="기존 배포보다 높은 버전이 필요합니다.")
+            raw=client._get_bytes(_LOCAL+'/api/release/file?name='+_FILE,5000000)
+            client._validate(_FILE,raw,info)
+            client._write(STAGING_DIR/'m4_checked'/_FILE,raw)
+            _PLAN=(info,hashlib.sha256(current).hexdigest())
+            UPDATER_STATE.update(update_ready=True,pending_file=_FILE,pending_sha=info['sha256'],pending_ver=version)
+            return dict(ok=True,update_ready=True,sha=info["sha256"],message=f"적용 준비 완료 · v{version}")
+        except Exception:
+            UPDATER_STATE['online']=False
+            return dict(ok=False,error="배포 확인 실패. 허브 연결, 버전, 파일과 고정 표기를 확인하세요.")
 
+def _updater_loop():
+    while True:
+        time.sleep(300)
+        check_update_once(UPDATER_STATE.get('server_url'))
 
-def rollback_latest_backup() -> dict:
-    lg = BACKUP_DIR / "koogle_m4_music_latest_good.py"
-    if not lg.exists():
-        return {"ok": False, "error": "복구할 직전 정상 백업본이 없습니다."}
-    if not guard.credited(lg.read_bytes()):return dict(ok=False,error=guard.LOCK_MESSAGE)
-    shutil.copy2(lg, BASE_DIR / "koogle_m4_music.py")
-    return {"ok": True, "message": "직전 정상 백업본으로 복구했습니다."}
+def apply_update_and_restart(expected=''):
+    import koogle_client_updater as client
+    with _UPDATE_LOCK:
+        if not _PLAN or expected!=_PLAN[0]['sha256']:
+            return dict(ok=False,error="먼저 확인을 눌러 적용할 버전을 확인하세요.")
+        info,base=_PLAN
+        _reset_update()
+        try:
+            target=BASE_DIR/_FILE
+            old=target.read_bytes()
+            if base!=hashlib.sha256(old).hexdigest() or client._remote(_LOCAL).get(_FILE)!=info:
+                raise ValueError('changed')
+            raw=(STAGING_DIR/'m4_checked'/_FILE).read_bytes()
+            client._validate(_FILE,raw,info)
+            vers=client._load_local_versions()
+            if not client._is_newer_version(info['version'],vers.get(_FILE,'1.0')):
+                raise ValueError('old')
+            client._write(BACKUP_DIR/'koogle_m4_music_latest_good.py',old)
+            client._write(BACKUP_DIR/'m4_previous_version.txt',vers.get(_FILE,'1.0').encode())
+            client._write(BACKUP_DIR/(_FILE+'.'+str(time.time_ns())+'.bak'),old)
+            client._write(target,raw)
+            try:
+                client._validate(_FILE,target.read_bytes(),info)
+                client._save_local_versions(dict(vers,**{_FILE:info['version']}))
+            except Exception:
+                client._write(target,old)
+                raise
+            return dict(ok=True,message="교체 완료. 음악 모듈을 다시 시작합니다.")
+        except Exception:
+            return dict(ok=False,error="업데이트 재검증 또는 교체 실패. 다시 확인해 주세요.")
+
+def rollback_latest_backup():
+    import koogle_client_updater as client
+    with _UPDATE_LOCK:
+        _reset_update()
+        backup=BACKUP_DIR/'koogle_m4_music_latest_good.py'
+        if not backup.is_file():return dict(ok=False,error="복구할 백업이 없습니다.")
+        data=backup.read_bytes()
+        if not guard.credited(data):return dict(ok=False,error=guard.LOCK_MESSAGE)
+        compile(data,_FILE,'exec')
+        target=BASE_DIR/_FILE
+        old=target.read_bytes()
+        if data==old:return dict(ok=False,error="현재 파일과 백업이 같습니다.")
+        prev=BACKUP_DIR/'m4_previous_version.txt'
+        versions=client._load_local_versions()
+        versions[_FILE]=prev.read_text() if prev.exists() else "1.0"
+        client._write(BACKUP_DIR/(_FILE+'.'+str(time.time_ns())+'.bak'),old)
+        client._write(target,data)
+        try:client._save_local_versions(versions)
+        except Exception:
+            client._write(target,old)
+            raise
+        return dict(ok=True,message="이전 파일을 복구했습니다. 음악 모듈을 다시 시작합니다.")
 
 
 # ==============================================================================
@@ -1149,6 +1466,12 @@ HTML_MUSIC = r"""<!doctype html>
       <button type="button" onclick="downloadFile('mid')" title="4트랙 표준 MIDI 파일 다운로드">🎼 MIDI 저장</button>
     </div>
     <div class="row" style="margin-top:8px">
+      <details style="width:100%"><summary>Google Lyria 4 · 유료 음악 생성</summary>
+      <p>가사와 작곡 설정이 Google에 전송됩니다. 키는 파일에 저장하지 않습니다.</p>
+      <input type="password" autocomplete="off" id="lyKey" placeholder="Gemini API 키">
+      <button onclick="lySong(this)">유료 생성</button>
+      <span id="lyStatus" role="status"></span>
+      <audio id="lyPlayer" controls hidden></audio> <a hidden id="lySave">생성곡 저장</a></details>
       <audio id="audio-player" controls style="width:100%"></audio>
     </div>
   </div>
@@ -1186,11 +1509,24 @@ HTML_MUSIC = r"""<!doctype html>
 
     <div>
       <div class="panel">
-        <h4 style="margin:0 0 8px 0">💬 대화형 자연어 작곡 창</h4>
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h4 style="margin:0">💬 대화형 자연어 실행 창 (모듈 4 중심 제어)</h4>
+          <div class="row">
+            <button type="button" onclick="openBigChat()" title="대화형 자연어 실행 창을 큰 모달로 열어 봅니다.">🪟 큰 창으로 보기</button>
+            <button type="button" onclick="clearChat()" title="자연어 대화 이력을 비웁니다.">🗑 대화 비우기</button>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:6px">
+          <button type="button" style="font-size:11.5px;padding:3px 8px" onclick="quickNl('사용법')">사용법</button>
+          <button type="button" style="font-size:11.5px;padding:3px 8px" onclick="quickNl('현재 상태 요약')">현재 상태</button>
+          <button type="button" style="font-size:11.5px;padding:3px 8px" onclick="quickNl('트로트 꺾기 창법으로 4분 한 곡 만들어줘')">트로트 4분 작곡</button>
+          <button type="button" style="font-size:11.5px;padding:3px 8px" onclick="quickNl('템포 110BPM으로 바꿔줘')">템포 110BPM</button>
+          <button type="button" style="font-size:11.5px;padding:3px 8px" onclick="quickNl('방금 만든 곡 다운로드 안내')">다운로드 안내</button>
+        </div>
         <div id="chat-feed" class="chat-feed"></div>
         <div class="row" style="margin-top:8px">
-          <input id="nl-input" type="text" style="flex:1" placeholder="예: 트로트 꺾기 창법으로 4분짜리 한 곡 만들어줘" onkeydown="if(event.key==='Enter')sendNl()" />
-          <button type="button" class="primary" onclick="sendNl()">전송</button>
+          <input id="nl-input" type="text" style="flex:1" placeholder="예: 트로트 꺾기로 4분 한 곡 만들어줘 / 템포 110BPM으로 바꿔줘 / 가사: ..." onkeydown="if(event.key==='Enter'&&!event.isComposing&&!event.repeat)sendNl()" />
+          <button type="button" class="primary" onclick="sendNl()">실행</button>
         </div>
       </div>
       <div class="panel">
@@ -1204,8 +1540,23 @@ HTML_MUSIC = r"""<!doctype html>
 <div id="upd-modal" class="modal-bg" hidden onclick="if(event.target===this)this.hidden=true">
   <div class="modal-win">
     <div class="row" style="justify-content:space-between;margin-bottom:8px"><strong>🔄 중앙 허브 업데이트</strong><button type="button" onclick="$('upd-modal').hidden=true">닫기</button></div>
-    <div class="row"><input id="u-srv" type="text" style="flex:1" placeholder="http://localhost:8790" /><button type="button" class="primary" onclick="checkUpd()">확인</button></div>
+    <div class="row">
+      <input id="u-srv" type="text" style="flex:1" placeholder="http://localhost:8790" />
+      <button type="button" class="primary" onclick="checkUpd()">확인</button>
+      <button type="button" class="green" onclick="applyUpd()">⚡ 적용·재시작</button>
+    </div>
     <div id="u-msg" style="margin-top:8px;color:var(--muted)"></div>
+  </div>
+</div>
+
+<div id="chat-modal" class="modal-bg" hidden onclick="if(event.target===this)this.hidden=true">
+  <div class="modal-win" style="width:min(820px,96vw)">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px"><strong>💬 모듈 4 중심 자연어 실행 창 (큰 창)</strong><button type="button" onclick="$('chat-modal').hidden=true">닫기</button></div>
+    <div id="chat-feed-big" class="chat-feed" style="height:360px"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="nl-input-big" type="text" style="flex:1" placeholder="자연어로 작곡·가수·템포·가사·다운로드를 제어하세요..." onkeydown="if(event.key==='Enter'&&!event.isComposing&&!event.repeat)sendNlBig()" />
+      <button type="button" class="primary" onclick="sendNlBig()">실행</button>
+    </div>
   </div>
 </div>
 
@@ -1228,19 +1579,22 @@ async function apiJson(u,o){const r=await fetch(u,o),d=await r.json();if(!r.ok||
 async function loadState(){
   const d=await apiJson('/api/music/state');
   $('p-genre').value=d.genre; $('p-mood').value=d.mood; $('p-bpm').value=d.bpm; $('p-key').value=d.key;
-  const bSel=$('p-bars'); if([...bSel.options].some(o=>o.value===String(d.bars))) bSel.value=String(d.bars);
+  const bSel=$('p-bars'); if(![...bSel.options].some(o=>o.value===String(d.bars))) bSel.add(new Option(d.bars+'마디',String(d.bars))); bSel.value=String(d.bars);
   $('p-singer').value=d.singer_preset||'kpop_female';
   $('p-lyrics').value=d.lyrics||''; $('v-offset').value=d.vocal_offset_ms||0; $('v-chorus').value=d.vocal_chorus??35;
   $('v-eq').checked=d.vocal_eq!==false;
   LAST_WAV=d.last_wav||''; LAST_MR=d.last_mr_wav||''; LAST_MID=d.last_mid||'';
   CUR_SONG=d.current_song||null;
   document.querySelectorAll('#mode-btns button').forEach(b=>b.classList.toggle('active-mode', b.dataset.mode===d.vocal_mode));
+  if(!$('u-srv').value)$('u-srv').value=d.updater?.server_url||'http://127.0.0.1:8790';
   if(CUR_SONG){
     $('song-badge').textContent=`${CUR_SONG.title} · ${CUR_SONG.duration_label||CUR_SONG.duration_sec+'초'} · ${CUR_SONG.singer_label||''}`;
     drawPianoRoll(CUR_SONG);
   }
-  if(LAST_WAV){$('audio-player').src='/api/music/download?file='+encodeURIComponent(LAST_WAV)+'&inline=1&t='+Date.now();}
-  $('chat-feed').innerHTML=(d.chat_history||[]).map(m=>`<div class="msg ${m.role==='user'?'user':'bot'}">${esc(m.text)}</div>`).join('');
+  if(LAST_WAV&&$('audio-player').dataset.song!==LAST_WAV){$('audio-player').dataset.song=LAST_WAV;$('audio-player').src='/api/music/download?file='+encodeURIComponent(LAST_WAV)+'&inline=1&t='+Date.now();}
+  const chatHtml=(d.chat_history&&d.chat_history.length?d.chat_history:[{role:'bot',text:'안녕하세요! 모듈 4 중심 자연어 실행창입니다. 작곡, 가수 창법, 템포, 가사, 다운로드까지 말로 제어해 보세요.'}]).map(m=>`<div class="msg ${m.role==='user'?'user':'bot'}">${esc(m.text)}</div>`).join('');
+  $('chat-feed').innerHTML=chatHtml; $('chat-feed').scrollTop=$('chat-feed').scrollHeight;
+  if($('chat-feed-big')){$('chat-feed-big').innerHTML=chatHtml; $('chat-feed-big').scrollTop=$('chat-feed-big').scrollHeight;}
   $('songs-hist').innerHTML=(d.songs_history||[]).map(s=>`<div style="padding:4px 0;border-bottom:1px solid var(--line)">• <b>${esc(s.title)}</b> (${esc(s.duration_label||s.duration_sec+'초')} · ${esc(s.singer)}) — <a href="/api/music/download?file=${encodeURIComponent(s.wav)}" download="${esc(s.wav)}" style="color:#4ade80;font-weight:700">📥 보컬+반주</a> | <a href="/api/music/download?file=${encodeURIComponent(s.mr)}" download="${esc(s.mr)}" style="color:#93c5fd">🎹 MR</a> | <a href="/api/music/download?file=${encodeURIComponent(s.mid)}" download="${esc(s.mid)}" style="color:#c4b5fd">🎼 MIDI</a></div>`).join('')||'아직 생성된 곡이 없습니다.';
 }
 
@@ -1251,7 +1605,10 @@ async function setVocalMode(mode){
   toast('무료 보컬 모드 변경 완료 (0원)'); loadState();
 }
 
+let composeBusy=false;
 async function composeSong(){
+  if(composeBusy||nlBusy)return toast('이전 요청을 처리 중입니다.');
+  composeBusy=true;
   toast('최대 4분 한 곡 + 무료 가수 보컬 합성 중...');
   try{
     const d=await apiJson('/api/music/compose',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
@@ -1259,8 +1616,8 @@ async function composeSong(){
       bpm:Number($('p-bpm').value||92), key:$('p-key').value, bars:Number($('p-bars').value),
       singer_preset:$('p-singer').value, lyrics:$('p-lyrics').value, vocal_chorus:Number($('v-chorus').value||35)
     })});
-    toast(d.message); loadState();
-  }catch(e){toast(e.message);}
+    toast(d.message); await loadState();
+  }catch(e){toast(e.message);}finally{composeBusy=false;}
 }
 
 async function downloadFile(kind){
@@ -1319,7 +1676,26 @@ async function toggleRec(){
     const st=await navigator.mediaDevices.getUserMedia({audio:true});
     REC_CHUNKS=[]; REC_MEDIA=new MediaRecorder(st);
     REC_MEDIA.ondataavailable=e=>{if(e.data.size>0)REC_CHUNKS.push(e.data);};
-    REC_MEDIA.onstop=async()=>{const b=new Blob(REC_CHUNKS,{type:'audio/wav'});const buf=await b.arrayBuffer();UPLOADED_WAV_B64=btoa(String.fromCharCode(...new Uint8Array(buf)));toast('녹음 완료! 합본 버튼을 눌러 주세요.');};
+    REC_MEDIA.onstop=async()=>{let ctx;try{
+      const b=new Blob(REC_CHUNKS,{type:REC_MEDIA.mimeType});
+      ctx=new AudioContext();
+      const audio=await ctx.decodeAudioData(await b.arrayBuffer());
+      if(audio.duration>240)throw Error('녹음은 4분 이내로 해 주세요.');
+      const n=audio.length, ch=Math.min(2,audio.numberOfChannels), bytes=n*ch*2;
+      const v=new DataView(new ArrayBuffer(44+bytes));
+      const str=(off,s)=>{for(let i=0;i<s.length;i++)v.setUint8(off+i,s.charCodeAt(i));};
+      str(0,'RIFF');v.setUint32(4,36+bytes,true);str(8,'WAVE');str(12,'fmt ');
+      v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,ch,true);
+      v.setUint32(24,audio.sampleRate,true);v.setUint32(28,audio.sampleRate*ch*2,true);
+      v.setUint16(32,ch*2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,bytes,true);
+      const channels=Array.from({length:ch},(_,c)=>audio.getChannelData(c));
+      for(let i=0;i<n;i++)for(let c=0;c<ch;c++){const x=Math.max(-1,Math.min(1,channels[c][i]));v.setInt16(44+2*(i*ch+c),Math.round(x*(x<0?32768:32767)),true);}
+      const wav=new Blob([v.buffer],{type:'audio/wav'});
+      if(wav.size>18000000)throw Error('녹음 파일이 너무 큽니다. 길이를 줄여 주세요.');
+      UPLOADED_WAV_B64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(wav);});
+      toast('녹음 완료! 합본 버튼을 눌러 주세요.');
+    }catch(e){UPLOADED_WAV_B64='';toast('녹음 WAV 변환 실패: '+e.message);}
+    finally{st.getTracks().forEach(t=>t.stop());if(ctx)ctx.close().catch(()=>{});}};
     REC_MEDIA.start(); $('btn-rec').textContent='⏹ 녹음 중지';
   }catch(e){toast('마이크 권한이 필요합니다.');}
 }
@@ -1335,20 +1711,63 @@ async function mixUserVocal(){
   if(!UPLOADED_WAV_B64){toast('먼저 보컬 WAV 파일을 업로드하거나 녹음하세요.');return;}
   try{
     const d=await apiJson('/api/music/mix_vocal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-      vocal_b64:UPLOADED_WAV_B64, offset_ms:Number($('v-offset').value||0), chorus_pct:Number($('v-chorus').value||35)
+      vocal_b64:UPLOADED_WAV_B64, clear_eq:$('v-eq').checked, offset_ms:Number($('v-offset').value||0), chorus_pct:Number($('v-chorus').value||35)
     })});
     toast(d.message); LAST_WAV=d.mix_file; $('audio-player').src='/api/music/download?file='+encodeURIComponent(d.mix_file)+'&inline=1&t='+Date.now();
   }catch(e){toast(e.message);}
 }
 
-async function sendNl(){const v=$('nl-input').value.trim();if(!v)return;$('nl-input').value='';await apiJson('/api/music/nl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:v})});loadState();}
-async function checkUpd(){try{const d=await apiJson('/api/updater/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_url:$('u-srv').value})});$('u-msg').textContent=d.message;}catch(e){$('u-msg').textContent=e.message;}}
-async function rollbackBak(){try{const d=await apiJson('/api/updater/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});toast(d.message);}catch(e){toast(e.message);}}
+let nlBusy=false;async function sendNl(){if(nlBusy||composeBusy)return toast('이전 요청을 처리 중입니다.');const v=$('nl-input').value.trim();if(!v)return;nlBusy=true;$('nl-input').value='';toast('자연어 명령 실행 중...');try{const d=await apiJson('/api/music/nl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:v})});if(d.message)toast(d.message);await loadState();}catch(e){toast(e.message);}finally{nlBusy=false;}}
+async function sendNlBig(){if(nlBusy)return toast('이전 요청을 처리 중입니다.');const v=$('nl-input-big').value.trim();if(!v)return;$('nl-input-big').value='';$('nl-input').value=v;await sendNl();}
+function quickNl(t){if(nlBusy)return toast('이전 요청을 처리 중입니다.');$('nl-input').value=t;sendNl();}
+function openBigChat(){$('chat-modal').hidden=false;}
+async function clearChat(){if(!confirm('대화 기록만 지울까요? 만든 곡은 남습니다.'))return;await apiJson('/api/music/chat_clear',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});loadState();}
+let pendingSha='';
+async function checkUpd(){
+ pendingSha='';
+ try{const d=await apiJson('/api/updater/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_url:$('u-srv').value})});
+ pendingSha=d.sha||'';$('u-msg').textContent=d.message;}catch(e){$('u-msg').textContent=e.message;}
+}
+$('u-srv').addEventListener('input',()=>{pendingSha='';});
+async function changeMusic(rollback){
+ if(nlBusy||composeBusy)return toast('작곡이 끝난 뒤 다시 시도하세요.');
+ if(!rollback&&!pendingSha)return toast('먼저 업데이트 확인을 누르세요.');
+ if(!confirm((rollback?'백업을 복구':'확인한 파일을 적용')+'하고 음악 모듈을 다시 시작할까요? 작업을 먼저 저장하세요.'))return;
+ try{
+ const d=await apiJson('/api/updater/'+(rollback?'rollback':'apply'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sha:pendingSha})});
+ pendingSha='';
+ if(window.parent!==window){
+ $('u-msg').textContent=d.message;
+ for(const host of ['127.0.0.1','localhost'])window.parent.postMessage({kind:'music-restart'},'http://'+host+':8790');
+ }else $('u-msg').textContent='파일 교체 완료. 허브에서 모듈 4를 종료하고 다시 열어 주세요.';
+ }catch(e){$('u-msg').textContent=e.message;toast(e.message);}
+}
+function applyUpd(){return changeMusic(false);}
+function rollbackBak(){return changeMusic(true);}
 async function sendMail(){try{const d=await apiJson('/api/devmail/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subject:'[KOOGLE M4] 문의',message:$('m-body').value})});toast(d.message);$('mail-modal').hidden=true;}catch(e){toast(e.message);}}
 document.addEventListener('mouseover',e=>{const t=e.target.closest('[title]');const tip=$('koogle-tip');if(!t||!$('tip-enabled').checked){tip.classList.remove('show');return;}tip.textContent=t.getAttribute('title');tip.style.left=Math.min(innerWidth-310,e.clientX+12)+'px';tip.style.top=Math.min(innerHeight-80,e.clientY+12)+'px';tip.classList.add('show');});
 loadState();
 </script>
-</body>
+<script>async function externalRequest(data){
+ const r=await fetch('/api/music/lyria',{method:'POST',headers:{'Content-Type':'application/json','X-Koogle':'manual'},body:JSON.stringify(data)});
+ return await r.json();
+}
+async function lySong(btn){
+ const key=$('lyKey').value.trim(),status=$('lyStatus');
+ if(!key){status.textContent='API 키를 입력하세요.';return}
+ if(!confirm('Google에 가사와 설정을 전송하고 유료 음악 1곡을 생성할까요?'))return;
+ btn.disabled=true;status.textContent='생성 중…';$('lySave').hidden=$('lyPlayer').hidden=true;
+ try{
+ const prompt=['한국어 노래',...['genre','mood','bpm','key','singer','prompt','lyrics'].map(x=>x+' '+$('p-'+x).value)].join(String.fromCharCode(10));
+ const r=await externalRequest({key,prompt});
+ if(!r.ok){status.textContent=r.error;return}
+ const url='/api/music/download?file='+encodeURIComponent(r.file);
+ $('lySave').href=url;$('lyPlayer').src=url+'&inline=1';$('lySave').hidden=$('lyPlayer').hidden=false;
+ status.textContent='저장 완료 · '+r.file;
+ }catch{status.textContent='응답을 확인하지 못했습니다. 재시도 전 사용량을 확인하세요.'}
+ finally{btn.disabled=false}
+}
+</script></body>
 </html>
 """
 
@@ -1394,7 +1813,7 @@ class MusicHandler(BaseHTTPRequestHandler):
             fpath = OUT_MUSIC_DIR / fname
             if not fname or not fpath.exists():
                 return self._reply(404, "파일을 찾을 수 없습니다.", "text/plain")
-            ctype = "audio/wav" if fname.endswith(".wav") else ("audio/midi" if fname.endswith(".mid") else "application/octet-stream")
+            ctype = "audio/mpeg" if fname.endswith(".mp3") else "audio/wav" if fname.endswith(".wav") else ("audio/midi" if fname.endswith(".mid") else "application/octet-stream")
             raw = fpath.read_bytes()
             self._reply_started = True
             self.send_response(200)
@@ -1416,6 +1835,11 @@ class MusicHandler(BaseHTTPRequestHandler):
             if host_only not in ("localhost", "127.0.0.1"):
                 return self._json(403, {"ok": False, "error": "로컬 호스트에서만 접근할 수 있습니다."})
             body = guard.body(self,25_000_000)
+            if u.path == "/api/music/lyria":
+                import koogle_external as ext
+                if not ext.local(self):
+                    return self._json(403, ext.fail("로컬 화면에서만 요청하세요."))
+                return self._json(200, ext.music(body,OUT_MUSIC_DIR))
             if u.path == "/api/shutdown":
                 self._json(200, {"ok": True, "message": "모듈 4 서버를 종료합니다."})
                 if SERVER_REF["server"]:
@@ -1430,6 +1854,11 @@ class MusicHandler(BaseHTTPRequestHandler):
                     _save_state(st)
                 return self._json(200, {"ok": True})
             if u.path == "/api/music/compose":
+                if 'vocal_chorus' in body:
+                    with MUSIC_LOCK:
+                        st=_load_state()
+                        st['vocal_chorus']=max(0,min(100,int(body['vocal_chorus'])))
+                        _save_state(st)
                 bars_val = int(body["bars"]) if "bars" in body and body["bars"] is not None else None
                 r = generate_and_save_song(
                     prompt=body.get("prompt", ""), genre=body.get("genre", ""),
@@ -1446,14 +1875,23 @@ class MusicHandler(BaseHTTPRequestHandler):
                     return self._json(400, {"ok": False, "error": "먼저 한 곡 작곡을 실행해 MR을 생성하세요."})
                 vb = base64.b64decode(body.get("vocal_b64") or "")
                 out_mix = OUT_MUSIC_DIR / f"koogle_mix_{uuid.uuid4().hex[:8]}.wav"
-                mix_mr_and_vocal_wav(OUT_MUSIC_DIR / mr_name, vb, out_mix, offset_ms=int(body.get("offset_ms") or 0), chorus_amt=float(body.get("chorus_pct") or 35) / 100.0)
+                mix_mr_and_vocal_wav(OUT_MUSIC_DIR / mr_name, vb, out_mix, offset_ms=int(body.get("offset_ms") or 0), chorus_amt=float(body.get("chorus_pct",35)) / 100.0, clear_eq=bool(body.get("clear_eq",st.get("vocal_eq",True))))
                 return self._json(200, {"ok": True, "mix_file": out_mix.name, "message": "🎧 보컬+MR 0원 합본 WAV 저장 완료!"})
             if u.path == "/api/music/nl":
                 return self._json(200, run_nl_command(body.get("cmd", "")))
+            if u.path == "/api/music/chat_clear":
+                with MUSIC_LOCK:
+                    st = _load_state()
+                    st["chat_history"] = []
+                    _save_state(st)
+                return self._json(200, {"ok": True})
             if u.path == "/api/devmail/send":
                 return self._json(200, send_or_queue_dev_mail(body.get("subject", "[KOOGLE M4] 문의"), body.get("message", "")))
             if u.path == "/api/updater/check":
                 r = check_update_once(body.get("server_url", ""))
+                return self._json(200 if r.get("ok") else 400, r)
+            if u.path == "/api/updater/apply":
+                r = apply_update_and_restart(body.get("sha",""))
                 return self._json(200 if r.get("ok") else 400, r)
             if u.path == "/api/updater/rollback":
                 r = rollback_latest_backup()
@@ -1474,6 +1912,7 @@ if __name__ == "__main__":
     OUT_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
     if args.server:
         UPDATER_STATE["server_url"] = args.server.strip().rstrip("/")
+        threading.Thread(target=_updater_loop, daemon=True).start()
     if not (BACKUP_DIR / "koogle_m4_music_latest_good.py").exists() and not getattr(sys, "frozen", False):
         try:
             BACKUP_DIR.mkdir(parents=True, exist_ok=True)
